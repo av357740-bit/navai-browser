@@ -1,8 +1,10 @@
 import {
   SessionRelayDO,
+  deriveCodeFromKey,
   extractBearerOrQueryToken,
   generatePairingCode,
   generateSessionToken,
+  sanitizePersistentDeviceKey,
 } from './sessionRelay';
 
 export { SessionRelayDO };
@@ -39,6 +41,7 @@ export default {
           service: 'NavAI Stateless MCP Relay',
           status: 'ok',
           privacy: 'stateless-ram-only-zero-pii',
+          universalLinkSupported: true,
           tier: 'cloudflare-workers-free',
         }),
         {
@@ -48,10 +51,13 @@ export default {
       );
     }
 
-    // Phone browser creates/connects to an ephemeral Durable Object session keyed by token
+    // Phone browser connects to a Durable Object keyed by either:
+    // - its stable Universal Device Key (?key=...) so the user saves ONE MCP URL permanently, OR
+    // - a fresh ephemeral session token if no key is provided.
     if (url.pathname === '/ws/device') {
-      const token = generateSessionToken();
-      const code = generatePairingCode();
+      const persistentKey = sanitizePersistentDeviceKey(url.searchParams.get('key'));
+      const token = persistentKey ?? generateSessionToken();
+      const code = persistentKey ? deriveCodeFromKey(persistentKey) : generatePairingCode();
       const doId = env.SESSION_RELAY.idFromName(token);
       const stub = env.SESSION_RELAY.get(doId);
 

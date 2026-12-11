@@ -51,6 +51,24 @@ export function generateSessionToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+const PERSISTENT_KEY_RE = /^[a-zA-Z0-9_-]{32,96}$/;
+
+export function sanitizePersistentDeviceKey(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return PERSISTENT_KEY_RE.test(trimmed) ? trimmed : null;
+}
+
+export function deriveCodeFromKey(key: string): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 6; i += 1) {
+    const ch = key.charCodeAt((i * 5) % key.length) ^ (i * 31);
+    code += alphabet[Math.abs(ch) % alphabet.length];
+  }
+  return code;
+}
+
 /**
  * Pure, 100% stateless in-memory MCP Session Bridge.
  * Used directly inside Cloudflare Durable Objects AND Node.js backup relay + unit tests.
