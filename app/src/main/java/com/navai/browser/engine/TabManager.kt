@@ -162,6 +162,13 @@ class TabManager(
     private val _state = MutableStateFlow(TabsState())
     val state: StateFlow<TabsState> = _state.asStateFlow()
 
+    private val _pendingSslError = MutableStateFlow<PendingSslError?>(null)
+    val pendingSslError: StateFlow<PendingSslError?> = _pendingSslError.asStateFlow()
+
+    private val pageZooms = mutableMapOf<String, Int>()
+    private val _activePageZoom = MutableStateFlow(100)
+    val activePageZoom: StateFlow<Int> = _activePageZoom.asStateFlow()
+
     private val webViews = LinkedHashMap<String, WebView>()
     private val webClients = LinkedHashMap<String, NavWebViewClient>()
     private val globalRequestInterceptors = mutableListOf<NetworkRequestInterceptor>()
@@ -196,6 +203,24 @@ class TabManager(
         protectedAudioTabIdProvider = backgroundAudioTabProvider
     }
 
+    fun resolvePendingSslError(proceed: Boolean) {
+        val err = _pendingSslError.value ?: return
+        _pendingSslError.value = null
+        if (proceed) {
+            err.handler.proceed()
+        } else {
+            err.handler.cancel()
+        }
+    }
+
+    fun setPageZoomForActiveTab(percent: Int) {
+        val active = _state.value.activeTab ?: return
+        val clamped = percent.coerceIn(50, 200)
+        pageZooms[active.id] = clamped
+        _activePageZoom.value = clamped
+        webViews[active.id]?.settings?.textZoom = clamped
+    }
+
     fun getAllWebViews(): List<WebView> = webViews.values.toList()
 
     fun createNewTab(
@@ -210,6 +235,7 @@ class TabManager(
             isDesktopMode = isDesktopMode
         )
         _state.value = nextState
+        _activePageZoom.value = pageZooms[created.id] ?: 100
         hibernationManager.markTabTouched(created.id)
         if (!UrlUtils.isHomeUrl(url)) {
             getOrCreateWebView(created).loadUrl(url)
@@ -218,8 +244,29 @@ class TabManager(
         return created
     }
 
+    /**
+     * Creates a real target WebView tab for JavaScript window.open() / target="_blank"
+     * handoffs via Chromium WebViewTransport (critical for RTPS Bihar / NIC govt portals).
+     */
+    private fun createWebViewForWindow(parentTabId: String): WebView {
+        val parent = _state.value.tabs.firstOrNull { it.id == parentTabId }
+        val (nextState, created) = TabStateReducer.createTab(
+            state = _state.value,
+            url = "about:blank",
+            isIncognito = parent?.isIncognito ?: false,
+            isDesktopMode = parent?.isDesktopMode ?: false
+        )
+        _state.value = nextState
+        _activePageZoom.value = pageZooms[created.id] ?: 100
+        hibernationManager.markTabTouched(created.id)
+        val wv = getOrCreateWebView(created)
+        hibernateIdleTabs(reason = "Enforced active WebView RAM cap")
+        return wv
+    }
+
     fun selectTab(tabId: String) {
         _state.update { TabStateReducer.selectTab(it, tabId) }
+        _activePageZoom.value = pageZooms[tabId] ?: 100
         hibernationManager.markTabTouched(tabId)
         val restored = hibernationManager.consumeHibernatedSnapshot(tabId)
         val tab = _state.value.tabs.firstOrNull { it.id == tabId }
@@ -272,8 +319,10 @@ class TabManager(
         val (nextState, wipedLastIncognito, removed) = TabStateReducer.closeTab(_state.value, tabId)
         if (!removed) return
         destroyWebView(tabId)
+        pageZooms.remove(tabId)
         hibernationManager.onTabClosed(tabId)
         _state.value = nextState
+        _activePageZoom.value = nextState.activeTab?.id?.let { pageZooms[it] } ?: 100
         if (wipedLastIncognito) {
             wipeIncognitoSessionData()
         }
@@ -288,9 +337,11 @@ class TabManager(
         val (nextState, wipedIncognito) = TabStateReducer.closeAllTabs(_state.value, incognitoOnly)
         idsToDestroy.forEach {
             destroyWebView(it)
+            pageZooms.remove(it)
             hibernationManager.onTabClosed(it)
         }
         _state.value = nextState
+        _activePageZoom.value = nextState.activeTab?.id?.let { pageZooms[it] } ?: 100
         if (wipedIncognito) {
             wipeIncognitoSessionData()
         }
@@ -424,12 +475,15 @@ class TabManager(
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 setSupportZoom(true)
+                textZoom = pageZooms[tab.id] ?: 100
                 mediaPlaybackRequiresUserGesture = false
                 setSupportMultipleWindows(true)
-                javaScriptCanOpenWindowsAutomatically = false
+                // Required for RTPS Bihar / NIC JS window.open(); NavWebChromeClient guards non-govt popups
+                javaScriptCanOpenWindowsAutomatically = true
 
                 // Security: allow manual file chooser uploads only; disable cross-file JS leaks
                 allowFileAccess = true
+                allowContentAccess = true
                 @Suppress("DEPRECATION")
                 allowFileAccessFromFileURLs = false
                 @Suppress("DEPRECATION")
@@ -490,6 +544,10 @@ class TabManager(
                     ) {
                         onRecordHistory(title, committedUrl)
                     }
+                },
+                onSslErrorChallenge = { err ->
+                    _pendingSslError.value?.handler?.cancel()
+                    _pendingSslError.value = err
                 }
             )
             globalRequestInterceptors.forEach { client.addRequestInterceptor(it) }
@@ -510,7 +568,9 @@ class TabManager(
                 onShowCustomVideoView = onShowCustomVideoView,
                 onHideCustomVideoView = onHideCustomVideoView,
                 onLaunchManualFileChooser = onLaunchManualFileChooser,
-                onPopupBlocked = onPopupBlocked
+                onPopupBlocked = onPopupBlocked,
+                onCreateNewTabForWindow = { createWebViewForWindow(tab.id) },
+                onCloseWindowCallback = { closingTabId -> closeTab(closingTabId) }
             )
 
             setDownloadListener { downloadUrl, userAgent, contentDisposition, mimeType, _ ->
@@ -585,6 +645,8 @@ class TabManager(
     }
 
     fun destroyAll() {
+        _pendingSslError.value?.handler?.cancel()
+        _pendingSslError.value = null
         val allIds = webViews.keys.toList()
         allIds.forEach { destroyWebView(it) }
     }

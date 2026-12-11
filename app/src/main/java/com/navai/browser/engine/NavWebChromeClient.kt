@@ -9,6 +9,7 @@ import android.webkit.WebView
 
 /**
  * Handles loading progress, page titles, fullscreen HTML5 video,
+ * real Chromium WebViewTransport multi-window handoff (critical for RTPS Bihar / NIC govt portals),
  * and 100% MANUAL file chooser (<input type="file">) for government portals.
  */
 class NavWebChromeClient(
@@ -21,7 +22,9 @@ class NavWebChromeClient(
         filePathCallback: ValueCallback<Array<Uri>>,
         fileChooserParams: FileChooserParams
     ) -> Boolean,
-    private val onPopupBlocked: (tabId: String, popupUrl: String?) -> Unit = { _, _ -> }
+    private val onPopupBlocked: (tabId: String, popupUrl: String?) -> Unit = { _, _ -> },
+    private val onCreateNewTabForWindow: (isDialog: Boolean) -> WebView? = { null },
+    private val onCloseWindowCallback: (tabId: String) -> Unit = {}
 ) : WebChromeClient() {
 
     override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -42,18 +45,45 @@ class NavWebChromeClient(
         isUserGesture: Boolean,
         resultMsg: android.os.Message?
     ): Boolean {
+        val currentHost = view?.url
+            ?.let { runCatching { Uri.parse(it).host?.lowercase() }.getOrNull() }
+            .orEmpty()
+        val isTrustedIndianPortal = currentHost.endsWith(".gov.in") ||
+            currentHost.endsWith(".nic.in") ||
+            currentHost.endsWith(".ac.in") ||
+            currentHost.endsWith(".edu.in") ||
+            currentHost.endsWith(".org.in")
         val hitUrl = view?.hitTestResult?.extra
-        if (!isUserGesture) {
-            // Block aggressive script-triggered popups and offer Allow Once banner
+
+        if (!isUserGesture && !isTrustedIndianPortal) {
+            // Block aggressive script-triggered ad popups and offer Allow Once banner
             onPopupBlocked(tabId, hitUrl)
             return false
         }
+
+        // Official Chromium WebViewTransport handoff: preserves JS window.open(), POST body,
+        // Referer, and NIC/RTPS JSESSIONID cookies across tabs (fixes RTPS Bihar Jati/Awasiya/Aay).
+        val transport = resultMsg?.obj as? WebView.WebViewTransport
+        if (transport != null) {
+            val targetWebView = onCreateNewTabForWindow(isDialog)
+            if (targetWebView != null) {
+                transport.webView = targetWebView
+                resultMsg.sendToTarget()
+                return true
+            }
+        }
+
         if (!hitUrl.isNullOrBlank() && (hitUrl.startsWith("http://") || hitUrl.startsWith("https://"))) {
             view.loadUrl(hitUrl)
             return false
         }
         onPopupBlocked(tabId, hitUrl)
         return false
+    }
+
+    override fun onCloseWindow(window: WebView?) {
+        super.onCloseWindow(window)
+        onCloseWindowCallback(tabId)
     }
 
     override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {

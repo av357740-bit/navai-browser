@@ -4,12 +4,24 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
+import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * Pending user-confirmed SSL certificate prompt (e.g. legacy state NIC sub-portals).
+ * Strict security default: never auto-bypasses without explicit user confirmation.
+ */
+data class PendingSslError(
+    val tabId: String,
+    val host: String,
+    val primaryError: Int,
+    val handler: SslErrorHandler
+)
 
 /**
  * Extensible Phase 3 hook for AdBlock and Media/Video Sniffer request interception.
@@ -37,7 +49,8 @@ class NavWebViewClient(
     private val onUrlUpdated: (tabId: String, url: String, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     private val onLoadingChanged: (tabId: String, isLoading: Boolean) -> Unit,
     private val onSslStatusChanged: (tabId: String, hasSslError: Boolean) -> Unit,
-    private val onPageCommittedForHistory: (tabId: String, title: String, url: String) -> Unit
+    private val onPageCommittedForHistory: (tabId: String, title: String, url: String) -> Unit,
+    private val onSslErrorChallenge: ((PendingSslError) -> Unit)? = null
 ) : WebViewClient() {
 
     private val requestInterceptors = CopyOnWriteArrayList<NetworkRequestInterceptor>()
@@ -75,7 +88,7 @@ class NavWebViewClient(
         val scheme = uri.scheme?.lowercase() ?: return false
 
         // Keep standard web and offline file URLs inside our Chromium WebView
-        if (scheme == "http" || scheme == "https" || scheme == "file" || scheme == "about") {
+        if (scheme == "http" || scheme == "https" || scheme == "file" || scheme == "about" || scheme == "blob") {
             return false
         }
 
@@ -109,6 +122,11 @@ class NavWebViewClient(
         onLoadingChanged(tabId, false)
         onUrlUpdated(tabId, safeUrl, view.canGoBack(), view.canGoForward())
 
+        // Persist session cookies immediately for NIC/RTPS redirects in non-incognito tabs
+        if (!isIncognito) {
+            runCatching { CookieManager.getInstance().flush() }
+        }
+
         // Apply CSS dark-mode fallback if Force Dark is enabled
         if (forceDarkProvider()) {
             injectForceDarkFallback(view)
@@ -126,9 +144,24 @@ class NavWebViewClient(
     }
 
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-        // Strict security default: never silently accept broken SSL certificates
+        // Strict security default: show explicit user confirmation dialog if wired, otherwise cancel
         onSslStatusChanged(tabId, true)
-        handler.cancel()
+        val host = runCatching { Uri.parse(error.url).host }.getOrNull()
+            ?: error.url?.takeIf { it.isNotBlank() }
+            ?: "this website"
+        val challengeCallback = onSslErrorChallenge
+        if (challengeCallback != null) {
+            challengeCallback(
+                PendingSslError(
+                    tabId = tabId,
+                    host = host,
+                    primaryError = error.primaryError,
+                    handler = handler
+                )
+            )
+        } else {
+            handler.cancel()
+        }
     }
 
     private fun injectForceDarkFallback(view: WebView) {
