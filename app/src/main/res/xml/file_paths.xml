@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="offline_pages" path="offline_pages/" />
+    <files-path name="crash_logs" path="crash_logs/" />
+    <files-path name="private_vault_media" path="private_vault_media/" />
+    <external-path name="external_downloads" path="Download/" />
+    <external-files-path name="app_external_downloads" path="Download/" />
+    <cache-path name="shared_cache" path="." />
+</paths>

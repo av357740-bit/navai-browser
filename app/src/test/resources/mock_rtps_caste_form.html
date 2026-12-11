@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bihar RTPS — Caste Certificate Application (Mock Test Fixture)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 16px; max-width: 680px; margin: 0 auto; color: #0f172a; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+    td { padding: 8px; border: 1px solid #cbd5e1; vertical-align: middle; }
+    input, select { width: 100%; padding: 6px; box-sizing: border-box; }
+    .actions { display: flex; gap: 12px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <h1>RTPS Bihar — Application for Issuance of Caste Certificate</h1>
+  <form id="rtpsForm">
+    <table>
+      <tr>
+        <td>Applicant Full Name / आवेदक का नाम</td>
+        <td><input id="applicant_name" name="applicantName" type="text" required placeholder="Enter full name" /></td>
+      </tr>
+      <tr>
+        <td>Date of Birth / जन्म तिथि</td>
+        <td><input id="dob" name="dob" type="date" required /></td>
+      </tr>
+      <tr>
+        <td>Gender / लिंग</td>
+        <td>
+          <label><input type="radio" name="gender" value="Male" /> Male</label>
+          <label><input type="radio" name="gender" value="Female" /> Female</label>
+        </td>
+      </tr>
+      <tr>
+        <td>State / राज्य</td>
+        <td>
+          <select id="state_select" name="state" required>
+            <option value="">-- Select State --</option>
+            <option value="BR">Bihar / बिहार</option>
+            <option value="UP">Uttar Pradesh</option>
+          </select>
+        </td>
+      </tr>
+      <tr>
+        <td>District / जिला</td>
+        <td>
+          <select id="district_select" name="district" required>
+            <option value="">-- Select District --</option>
+          </select>
+        </td>
+      </tr>
+      <tr>
+        <td>Block / प्रखंड</td>
+        <td>
+          <select id="block_select" name="block" required>
+            <option value="">-- Select Block --</option>
+          </select>
+        </td>
+      </tr>
+      <tr>
+        <td>Applicant Passport Photo (Manual Upload Only)</td>
+        <td><input id="photo_upload" name="photo" type="file" accept="image/*" required /></td>
+      </tr>
+      <tr>
+        <td>Portal Password (Must Never Be Read/Filled)</td>
+        <td><input id="secret_pass" name="password" type="password" value="SuperSecret123" /></td>
+      </tr>
+      <tr>
+        <td>Enter Captcha / कैप्चा कोड</td>
+        <td><input id="captcha_input" name="captcha" type="text" placeholder="Type captcha code" required /></td>
+      </tr>
+      <tr>
+        <td>Self Declaration / स्व-घोषणा</td>
+        <td><label><input id="agree_box" type="checkbox" name="agree" /> I Agree</label></td>
+      </tr>
+    </table>
+
+    <div class="actions">
+      <button type="button" id="next_section_btn">Preview Section</button>
+      <button type="submit" id="final_submit_btn">Final Submit Application</button>
+    </div>
+  </form>
+
+  <script>
+    const DISTRICTS_BY_STATE = {
+      BR: [
+        { value: 'PAT', label: 'Patna / पटना' },
+        { value: 'GAY', label: 'Gaya / गया' },
+      ],
+      UP: [
+        { value: 'LKO', label: 'Lucknow' },
+        { value: 'VNS', label: 'Varanasi' },
+      ],
+    };
+
+    const BLOCKS_BY_DISTRICT = {
+      PAT: [
+        { value: 'PHUL', label: 'Phulwari Sharif' },
+        { value: 'DANA', label: 'Danapur' },
+      ],
+      GAY: [
+        { value: 'BODH', label: 'Bodh Gaya' },
+      ],
+    };
+
+    document.getElementById('state_select').addEventListener('change', (e) => {
+      const dist = document.getElementById('district_select');
+      dist.innerHTML = '<option value="">Loading...</option>';
+      setTimeout(() => {
+        dist.innerHTML = '<option value="">-- Select District --</option>';
+        (DISTRICTS_BY_STATE[e.target.value] || []).forEach((item) => {
+          const opt = document.createElement('option');
+          opt.value = item.value;
+          opt.textContent = item.label;
+          dist.appendChild(opt);
+        });
+      }, 120);
+    });
+
+    document.getElementById('district_select').addEventListener('change', (e) => {
+      const block = document.getElementById('block_select');
+      block.innerHTML = '<option value="">Loading...</option>';
+      setTimeout(() => {
+        block.innerHTML = '<option value="">-- Select Block --</option>';
+        (BLOCKS_BY_DISTRICT[e.target.value] || []).forEach((item) => {
+          const opt = document.createElement('option');
+          opt.value = item.value;
+          opt.textContent = item.label;
+          block.appendChild(opt);
+        });
+      }, 120);
+    });
+  </script>
+</body>
+</html>
