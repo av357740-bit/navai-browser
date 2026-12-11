@@ -11,7 +11,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.security.SecureRandom
 
 private val Context.browserSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "navai_ui_settings"
@@ -20,7 +22,7 @@ private val Context.browserSettingsDataStore: DataStore<Preferences> by preferen
 enum class AppThemeMode(val label: String) {
     SYSTEM("System Default"),
     LIGHT("Light"),
-    OLED_DARK("True OLED Dark")
+    OLED_DARK("Deep Cyan Dark")
 }
 
 enum class SearchEngine(val label: String, val queryUrlTemplate: String) {
@@ -42,6 +44,7 @@ data class BrowserPreferences(
     val defaultDesktopMode: Boolean = false,
     val saveHistoryEnabled: Boolean = true,
     val mcpRelayUrl: String = "",
+    val mcpUniversalKey: String = "",
     val customBlockedDomains: Set<String> = emptySet(),
     val adBlockEnabled: Boolean = true,
     val adBlockPausedSites: Set<String> = emptySet(),
@@ -65,6 +68,7 @@ class BrowserSettings(private val context: Context) {
         val DEFAULT_DESKTOP = booleanPreferencesKey("default_desktop_mode")
         val SAVE_HISTORY = booleanPreferencesKey("save_history_enabled")
         val MCP_RELAY_URL = stringPreferencesKey("mcp_relay_url")
+        val MCP_UNIVERSAL_KEY = stringPreferencesKey("mcp_universal_key")
         val CUSTOM_BLOCKED_DOMAINS = stringSetPreferencesKey("custom_blocked_domains")
         val ADBLOCK_ENABLED = booleanPreferencesKey("adblock_enabled")
         val ADBLOCK_PAUSED_SITES = stringSetPreferencesKey("adblock_paused_sites")
@@ -92,6 +96,7 @@ class BrowserSettings(private val context: Context) {
                 defaultDesktopMode = prefs[Keys.DEFAULT_DESKTOP] ?: false,
                 saveHistoryEnabled = prefs[Keys.SAVE_HISTORY] ?: true,
                 mcpRelayUrl = prefs[Keys.MCP_RELAY_URL].orEmpty(),
+                mcpUniversalKey = prefs[Keys.MCP_UNIVERSAL_KEY].orEmpty(),
                 customBlockedDomains = prefs[Keys.CUSTOM_BLOCKED_DOMAINS].orEmpty(),
                 adBlockEnabled = prefs[Keys.ADBLOCK_ENABLED] ?: true,
                 adBlockPausedSites = prefs[Keys.ADBLOCK_PAUSED_SITES].orEmpty(),
@@ -104,6 +109,20 @@ class BrowserSettings(private val context: Context) {
                 maxActiveWebViews = (prefs[Keys.MAX_ACTIVE_WEBVIEWS] ?: 4).coerceIn(3, 6)
             )
         }
+
+    suspend fun ensureMcpUniversalKey(): String {
+        val current = context.browserSettingsDataStore.data.first()[Keys.MCP_UNIVERSAL_KEY].orEmpty()
+        if (current.length >= 32) return current
+        return regenerateMcpUniversalKey()
+    }
+
+    suspend fun regenerateMcpUniversalKey(): String {
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        val freshKey = bytes.joinToString("") { "%02x".format(it) }
+        context.browserSettingsDataStore.edit { it[Keys.MCP_UNIVERSAL_KEY] = freshKey }
+        return freshKey
+    }
 
     suspend fun setThemeMode(mode: AppThemeMode) {
         context.browserSettingsDataStore.edit { it[Keys.THEME_MODE] = mode.name }
