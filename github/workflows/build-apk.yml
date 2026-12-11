@@ -1,0 +1,104 @@
+name: Build NavAI Browser Android APK
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build-android-apk:
+    name: Test & Build NavAI Browser APK (Zero Android Studio)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - name: Set up Gradle 8.10.2 with caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+          cache-read-only: false
+      - name: Ensure Gradle Wrapper is ready and executable
+        run: |
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            gradle wrapper --gradle-version 8.10.2 --distribution-type bin
+          fi
+          chmod +x gradlew
+      - name: Run JVM Unit Tests (Mandatory Gate)
+        run: ./gradlew testDebugUnitTest --stacktrace --no-daemon
+      - name: Run Android Lint Check
+        run: ./gradlew lintDebug --stacktrace --no-daemon
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace --no-daemon
+      - name: Prepare Free Release Signing Keystore
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p app/keystore
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Using repository secret keystore for consistent release updates."
+            echo "$KEYSTORE_BASE64" | base64 --decode > app/keystore/release.jks
+            echo "STORE_PASS=${KEYSTORE_PASSWORD:-navai2026release}" >> $GITHUB_ENV
+            echo "ALIAS_NAME=${KEY_ALIAS:-navai_release}" >> $GITHUB_ENV
+            echo "KEY_PASS=${KEY_PASSWORD:-navai2026release}" >> $GITHUB_ENV
+          else
+            echo "No KEYSTORE_BASE64 secret found. Generating valid self-signed release keystore inside CI."
+            keytool -genkeypair \
+              -v \
+              -keystore app/keystore/release.jks \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias navai_release \
+              -storepass navai2026release \
+              -keypass navai2026release \
+              -dname "CN=NavAI Browser, OU=Mobile, O=NavAI Open Source, L=Patna, ST=Bihar, C=IN"
+            echo "STORE_PASS=navai2026release" >> $GITHUB_ENV
+            echo "ALIAS_NAME=navai_release" >> $GITHUB_ENV
+            echo "KEY_PASS=navai2026release" >> $GITHUB_ENV
+          fi
+      - name: Build Signed Release APK
+        env:
+          NAVAI_KEYSTORE_PATH: keystore/release.jks
+          NAVAI_KEYSTORE_PASSWORD: ${{ env.STORE_PASS }}
+          NAVAI_KEY_ALIAS: ${{ env.ALIAS_NAME }}
+          NAVAI_KEY_PASSWORD: ${{ env.KEY_PASS }}
+        run: ./gradlew assembleRelease --stacktrace --no-daemon
+      - name: Prepare Release Artifacts
+        run: |
+          mkdir -p build-artifacts
+          cp app/build/outputs/apk/release/app-release.apk build-artifacts/NavAI-Browser-v1.0.0-android.apk
+          cp app/build/outputs/apk/debug/app-debug.apk build-artifacts/NavAI-Browser-v1.0.0-debug.apk
+          ls -lh build-artifacts/
+      - name: Upload Signed Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NavAI-Browser-v1.0.0-android.apk
+          path: build-artifacts/NavAI-Browser-v1.0.0-android.apk
+          retention-days: 90
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NavAI-Browser-v1.0.0-debug.apk
+          path: build-artifacts/NavAI-Browser-v1.0.0-debug.apk
+          retention-days: 30
+      - name: Attach APK to GitHub Release (on v* tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            build-artifacts/NavAI-Browser-v1.0.0-android.apk
+            build-artifacts/NavAI-Browser-v1.0.0-debug.apk
