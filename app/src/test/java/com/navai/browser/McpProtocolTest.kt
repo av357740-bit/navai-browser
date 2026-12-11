@@ -29,6 +29,13 @@ class McpProtocolTest {
         val ws = McpProtocolHelper.buildRelayWebSocketUrl("https://navai-mcp.workers.dev/").getOrThrow()
         assertEquals("wss://navai-mcp.workers.dev/ws/device", ws)
 
+        val stableKey = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718"
+        val universalWs = McpProtocolHelper.buildRelayWebSocketUrl(
+            "https://navai-mcp.workers.dev/",
+            deviceKey = stableKey
+        ).getOrThrow()
+        assertEquals("wss://navai-mcp.workers.dev/ws/device?key=$stableKey", universalWs)
+
         val localWs = McpProtocolHelper.buildRelayWebSocketUrl("http://127.0.0.1:8787").getOrThrow()
         assertEquals("ws://127.0.0.1:8787/ws/device", localWs)
 
@@ -38,9 +45,9 @@ class McpProtocolTest {
         val publicUrl = McpProtocolHelper.buildPublicMcpUrl(
             baseUrl = "https://navai-mcp.workers.dev/",
             mcpPath = "/mcp",
-            token = "tok_ephemeral_123"
+            token = stableKey
         )
-        assertEquals("https://navai-mcp.workers.dev/mcp?session=tok_ephemeral_123", publicUrl)
+        assertEquals("https://navai-mcp.workers.dev/mcp?session=$stableKey", publicUrl)
     }
 
     @Test
