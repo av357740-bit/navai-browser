@@ -35,15 +35,15 @@ class MediaSnifferTest {
     @Test
     fun rejectsAdsTrackingPixelsAndShortChunks() {
         assertEquals(
-            MediaClassification.Ignore,
+            MediaClassification.Ignored,
             MediaUrlClassifier.classify("https://doubleclick.net/vast/preroll_ad.mp4")
         )
         assertEquals(
-            MediaClassification.Ignore,
+            MediaClassification.Ignored,
             MediaUrlClassifier.classify("https://cdn.example.com/hls/seg_0001.ts")
         )
         assertEquals(
-            MediaClassification.Ignore,
+            MediaClassification.Ignored,
             MediaUrlClassifier.classify("https://cdn.example.com/logo.png")
         )
     }
@@ -51,9 +51,9 @@ class MediaSnifferTest {
     @Test
     fun skipsDrmAndWidevineStreamsGracefully() {
         val mpd = MediaUrlClassifier.classify("https://ott.example.com/stream/manifest.mpd")
-        assertTrue(mpd is MediaClassification.DrmProtected)
+        assertTrue(mpd is MediaClassification.DrmSkipped)
 
         val widevine = MediaUrlClassifier.classify("https://ott.example.com/widevine/license/video.m3u8")
-        assertTrue(widevine is MediaClassification.DrmProtected)
+        assertTrue(widevine is MediaClassification.DrmSkipped)
     }
 }
