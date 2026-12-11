@@ -105,12 +105,14 @@ object McpProtocolHelper {
         return host in LOCAL_DEBUG_HOSTS
     }
 
-    fun buildRelayWebSocketUrl(baseUrl: String): Result<String> {
+    private val DEVICE_KEY_REGEX = Regex("^[a-zA-Z0-9_-]{32,96}$")
+
+    fun buildRelayWebSocketUrl(baseUrl: String, deviceKey: String? = null): Result<String> {
         val trimmed = baseUrl.trim().trimEnd('/')
         if (trimmed.isBlank()) {
             return Result.failure(IllegalArgumentException("Relay URL is required"))
         }
-        val wsUrl = when {
+        val baseWsUrl = when {
             trimmed.startsWith("https://", ignoreCase = true) ->
                 "wss://" + trimmed.substring(8) + "/ws/device"
             trimmed.startsWith("http://", ignoreCase = true) -> {
@@ -133,7 +135,13 @@ object McpProtocolHelper {
             }
             else -> "wss://$trimmed/ws/device"
         }
-        return Result.success(wsUrl)
+        val cleanKey = deviceKey?.trim().orEmpty()
+        val finalUrl = if (cleanKey.isNotEmpty() && DEVICE_KEY_REGEX.matches(cleanKey)) {
+            "$baseWsUrl?key=$cleanKey"
+        } else {
+            baseWsUrl
+        }
+        return Result.success(finalUrl)
     }
 
     fun buildPublicMcpUrl(baseUrl: String, mcpPath: String, token: String): String {

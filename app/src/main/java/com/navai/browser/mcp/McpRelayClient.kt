@@ -47,8 +47,8 @@ class McpRelayClient(
     private var reconnectJob: Job? = null
     private var reconnectAttempt: Int = 0
 
-    fun connect(relayBaseUrl: String) {
-        val wsUrlResult = McpProtocolHelper.buildRelayWebSocketUrl(relayBaseUrl)
+    fun connect(relayBaseUrl: String, deviceKey: String? = null) {
+        val wsUrlResult = McpProtocolHelper.buildRelayWebSocketUrl(relayBaseUrl, deviceKey)
         val wsUrl = wsUrlResult.getOrElse { err ->
             onConnectionStateChanged(false, err.message ?: "Invalid Relay URL")
             return

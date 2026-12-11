@@ -104,7 +104,7 @@ class McpSessionManager(
         }
     }
 
-    fun connectLiveRelay(relayBaseUrl: String) {
+    fun connectLiveRelay(relayBaseUrl: String, deviceKey: String? = null) {
         val activeTab = tabManager.state.value.activeTab
         if (activeTab == null) {
             _uiState.update { it.copy(errorMessage = "No active tab available.") }
@@ -134,12 +134,12 @@ class McpSessionManager(
                 authorizedTabId = activeTab.id,
                 authorizedTabTitle = activeTab.title.ifBlank { host },
                 authorizedTabHost = host,
-                liveActionMessage = "Connecting to free MCP Relay...",
+                liveActionMessage = "Connecting Universal AI Bridge...",
                 errorMessage = null,
                 humanPause = null
             )
         }
-        relayClient.connect(relayBaseUrl)
+        relayClient.connect(relayBaseUrl, deviceKey)
     }
 
     /**
