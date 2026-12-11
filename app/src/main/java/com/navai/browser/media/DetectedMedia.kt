@@ -70,12 +70,13 @@ object MediaUrlClassifier {
             return MediaClassification.Ignored
         }
 
-        val qualityHint = QUALITY_REGEX.find(lowerUrl)?.value?.uppercase()
-            ?: when {
-                lowerUrl.contains("hd") -> "HD"
-                lowerUrl.contains("sd") -> "SD"
-                else -> ""
-            }
+        val qualityMatch = QUALITY_REGEX.find(lowerUrl)?.value
+        val qualityHint = when {
+            qualityMatch != null -> "${qualityMatch.lowercase()} HD"
+            lowerUrl.contains("hd") -> "HD"
+            lowerUrl.contains("sd") -> "SD"
+            else -> ""
+        }
 
         return when {
             path.endsWith(".m3u8") || mime == "application/vnd.apple.mpegurl" || mime == "application/x-mpegurl" -> {
@@ -105,7 +106,7 @@ object MediaUrlClassifier {
             path.endsWith(".mp3") || mime == "audio/mpeg" -> {
                 MediaClassification.Downloadable(
                     mimeType = "audio/mpeg",
-                    qualityLabel = "MP3 Audio",
+                    qualityLabel = "Audio",
                     isHls = false
                 )
             }
