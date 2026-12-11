@@ -113,3 +113,32 @@ test('MCP relay rejects unknown tool names gracefully', async () => {
   assert.equal(res.status, 400);
   assert.ok(res.body.error?.message.includes('Unknown MCP tool'));
 });
+
+test('Universal Permanent MCP Link supports ON -> STOP (401 locked) -> ON reconnect on same device key', async () => {
+  const { sanitizePersistentDeviceKey, deriveCodeFromKey } = await import('../src/sessionRelay');
+  const universalKey = generateSessionToken();
+  assert.equal(sanitizePersistentDeviceKey(universalKey), universalKey);
+  assert.equal(sanitizePersistentDeviceKey('short'), null);
+  assert.equal(sanitizePersistentDeviceKey('bad key with spaces!!'.repeat(2)), null);
+
+  const code = deriveCodeFromKey(universalKey);
+  assert.equal(code.length, 6);
+  assert.equal(deriveCodeFromKey(universalKey), code);
+
+  const bridge = new StatelessSessionBridge();
+  // Connect #1
+  bridge.attachPhone({ send: () => {}, close: () => {} }, universalKey, code);
+  const res1 = await bridge.handleMcpJsonRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, universalKey);
+  assert.equal(res1.status, 200);
+
+  // User turns bridge OFF (STOP) -> locked with 401
+  bridge.handlePhoneMessage(JSON.stringify({ type: 'revoke' }));
+  const resOff = await bridge.handleMcpJsonRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, universalKey);
+  assert.equal(resOff.status, 401);
+
+  // User turns bridge ON again later -> SAME Universal MCP URL works immediately!
+  bridge.attachPhone({ send: () => {}, close: () => {} }, universalKey, code);
+  const res2 = await bridge.handleMcpJsonRpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, universalKey);
+  assert.equal(res2.status, 200);
+});
+
