@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.Button
@@ -41,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.navai.browser.core.BrandConfig
 import com.navai.browser.mcp.McpConnectionState
+import com.navai.browser.mcp.McpProtocolHelper
 import com.navai.browser.mcp.McpSessionUiState
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -65,9 +68,11 @@ import com.navai.browser.mcp.McpSessionUiState
 fun McpConnectSheet(
     uiState: McpSessionUiState,
     savedRelayUrl: String,
+    universalDeviceKey: String = "",
     customBlockedDomains: Set<String>,
     onSaveRelayUrl: (String) -> Unit,
     onConnectRelay: (String) -> Unit,
+    onRegenerateUniversalKey: () -> Unit = {},
     onEmergencyStop: () -> Unit,
     onCopyFormPrompt: () -> Unit,
     onRunZeroMcpJson: (String) -> Unit,
@@ -84,6 +89,19 @@ fun McpConnectSheet(
     var aiJsonInput by remember { mutableStateOf("") }
     var newBlockedDomain by remember { mutableStateOf("") }
     var copiedNotice by remember { mutableStateOf<String?>(null) }
+
+    val isLiveConnected = uiState.connectionState == McpConnectionState.CONNECTED ||
+        uiState.connectionState == McpConnectionState.CONNECTING ||
+        uiState.connectionState == McpConnectionState.PAUSED_FOR_HUMAN
+
+    val universalPermanentUrl = remember(relayUrlInput, universalDeviceKey, uiState.mcpEndpointUrl) {
+        when {
+            uiState.mcpEndpointUrl.isNotBlank() -> uiState.mcpEndpointUrl
+            relayUrlInput.isNotBlank() && universalDeviceKey.length >= 32 ->
+                McpProtocolHelper.buildPublicMcpUrl(relayUrlInput, "/mcp", universalDeviceKey)
+            else -> ""
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -111,12 +129,12 @@ fun McpConnectSheet(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Connect AI (MCP Engine)",
+                        text = "Universal AI MCP Engine",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Zero-PII • Free Forever • Manual File Upload & Submit Shield",
+                        text = "1 Permanent Link • Zero-PII • Manual File Upload & Submit Shield",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -130,7 +148,7 @@ fun McpConnectSheet(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("Live AI MCP") }
+                    text = { Text("Universal Live MCP") }
                 )
                 Tab(
                     selected = selectedTab == 1,
@@ -167,11 +185,17 @@ fun McpConnectSheet(
             }
 
             if (selectedTab == 0) {
-                // TAB 1: LIVE MCP RELAY
+                // TAB 1: UNIVERSAL PERMANENT LIVE MCP LINK (SAVE ONCE IN CLAUDE / CHATGPT / CURSOR)
+                Text(
+                    text = "Save your 1 Permanent Universal MCP Link once in Claude, ChatGPT, or Cursor. Tap 'Turn Live Bridge ON' anytime for real-time form automation; when OFF, your browser is 100% locked.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
                 OutlinedTextField(
                     value = relayUrlInput,
                     onValueChange = { relayUrlInput = it },
-                    label = { Text("Free Cloudflare / Node MCP Relay URL") },
+                    label = { Text("Your Free Cloudflare / Node Relay URL") },
                     placeholder = { Text(BrandConfig.DEFAULT_MCP_RELAY_HINT) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -181,10 +205,7 @@ fun McpConnectSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (uiState.connectionState == McpConnectionState.CONNECTED ||
-                        uiState.connectionState == McpConnectionState.CONNECTING ||
-                        uiState.connectionState == McpConnectionState.PAUSED_FOR_HUMAN
-                    ) {
+                    if (isLiveConnected) {
                         Button(
                             onClick = onEmergencyStop,
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
@@ -192,7 +213,7 @@ fun McpConnectSheet(
                         ) {
                             Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Disconnect & Revoke Token")
+                            Text("Turn Live Bridge OFF (STOP)")
                         }
                     } else {
                         Button(
@@ -205,16 +226,19 @@ fun McpConnectSheet(
                         ) {
                             Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Connect Live MCP")
+                            Text("Turn Live AI Bridge ON")
                         }
                     }
                 }
 
-                if (uiState.pairingCode.isNotBlank() && uiState.mcpEndpointUrl.isNotBlank()) {
+                if (universalPermanentUrl.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isLiveConnected) Color(0xFF10B981) else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -227,42 +251,60 @@ fun McpConnectSheet(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Pairing Code: ${uiState.pairingCode}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontFamily = FontFamily.Monospace,
+                                    text = if (isLiveConnected) "LIVE BRIDGE ON" else "UNIVERSAL LINK (READY)",
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = if (isLiveConnected) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
                                 )
-                                Text(
-                                    text = "Tab: ${uiState.authorizedTabHost.ifBlank { "Active Tab" }}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                if (uiState.pairingCode.isNotBlank()) {
+                                    Text(
+                                        text = "Code: ${uiState.pairingCode}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
 
                             Text(
-                                text = uiState.mcpEndpointUrl,
+                                text = universalPermanentUrl,
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace
                             )
 
-                            OutlinedButton(
-                                onClick = {
-                                    clipboard.setText(AnnotatedString(uiState.mcpEndpointUrl))
-                                    copiedNotice = "MCP URL copied! Paste into Claude / ChatGPT / MCP Client."
-                                },
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Copy MCP URL for Claude / ChatGPT")
+                                OutlinedButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(universalPermanentUrl))
+                                        copiedNotice = "Permanent Universal MCP Link copied! Save it once in Claude / ChatGPT / Cursor."
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Copy Universal Link")
+                                }
+
+                                TextButton(
+                                    onClick = {
+                                        onRegenerateUniversalKey()
+                                        copiedNotice = "Universal Key reset! Old link is permanently revoked."
+                                    }
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Reset Key")
+                                }
                             }
 
                             if (!copiedNotice.isNullOrBlank()) {
                                 Text(
                                     text = copiedNotice!!,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF059669)
+                                    color = Color(0xFF10B981)
                                 )
                             }
                         }
