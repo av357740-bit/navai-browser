@@ -64,7 +64,9 @@ class FormRecipeRunner(
                 if (transientVal.isNullOrBlank()) continue
 
                 val matchedLive = findMatchingLiveField(liveList, mapping) ?: continue
-                val liveNavaiId = matchedLive.optString("navaiId", matchedLive.optString("id")).ifBlank { continue }
+                val liveNavaiIdRaw = matchedLive.optString("navaiId", matchedLive.optString("id"))
+                if (liveNavaiIdRaw.isBlank()) continue
+                val liveNavaiId = liveNavaiIdRaw
                 val liveDomId = matchedLive.optString("domId", "")
                 val liveType = matchedLive.optString("type", "text").lowercase()
                 val liveLabel = matchedLive.optString("label", mapping.fallbackLabel)
