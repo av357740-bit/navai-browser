@@ -1,0 +1,15 @@
+name = "navai-mcp-relay"
+main = "src/index.ts"
+compatibility_date = "2025-01-15"
+
+# 100% FREE TIER Durable Objects (SQLite-backed Free Tier).
+# NOTE: Our SessionRelayDO NEVER stores form values or PII in SQLite — it operates
+# strictly in transient RAM with 30-minute auto-expiry for zero data persistence.
+[durable_objects]
+bindings = [
+  { name = "SESSION_RELAY", class_name = "SessionRelayDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SessionRelayDO"]
