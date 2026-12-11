@@ -12,18 +12,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -45,12 +47,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.navai.browser.ui.theme.NavBarDark
+import com.navai.browser.ui.theme.NavBarLight
+import com.navai.browser.ui.theme.NavIncognitoBg
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.navai.browser.adblock.AdBlockEngine
 import com.navai.browser.adblock.FilterListUpdater
@@ -141,6 +147,8 @@ fun BrowserScreen(
     val scope = rememberCoroutineScope()
 
     val tabsState by tabManager.state.collectAsState()
+    val activePageZoom by tabManager.activePageZoom.collectAsState()
+    val pendingSslError by tabManager.pendingSslError.collectAsState()
     val mcpState by mcpSessionManager.uiState.collectAsState()
     val adBlockStats by adBlockEngine.stats.collectAsState()
     val mediaByTab by mediaSnifferInterceptor.mediaByTab.collectAsState()
@@ -152,6 +160,13 @@ fun BrowserScreen(
     val activeTab = tabsState.activeTab ?: return
     val activeTabBlockedCount = adBlockStats.blockedCountByTab[activeTab.id] ?: 0
     val activeTabDetectedMedia = mediaByTab[activeTab.id].orEmpty()
+
+    // Ensure a stable zero-PII Universal MCP routing key exists on this device
+    LaunchedEffect(prefs.mcpUniversalKey) {
+        if (prefs.mcpUniversalKey.length < 32) {
+            settings.ensureMcpUniversalKey()
+        }
+    }
 
     val speedDialItems by database.speedDialDao().observeAll().collectAsState(initial = emptyList())
     val publicBookmarks by database.bookmarkDao().observePublic().collectAsState(initial = emptyList())
@@ -530,6 +545,16 @@ fun BrowserScreen(
                         }
                     }
                 },
+                onShareApp = {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(
+                            Intent.EXTRA_TEXT,
+                            "${BrandConfig.APP_NAME} v${BrandConfig.VERSION_NAME} — Free Zero-PII AI Browser for Indian Portals"
+                        )
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Share ${BrandConfig.APP_NAME}"))
+                },
                 onClearAllBrowsingData = {
                     scope.launch(Dispatchers.IO) { database.historyDao().clearAll() }
                     tabManager.clearAllBrowsingCacheAndCookies()
@@ -571,13 +596,28 @@ fun BrowserScreen(
         )
     }
 
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val statusBarFillColor = when {
+        activeTab.isIncognito -> NavIncognitoBg
+        isDarkTheme -> NavBarDark
+        else -> NavBarLight
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .imePadding()
     ) {
-        if (!prefs.addressBarAtBottom) {
+        if (prefs.addressBarAtBottom) {
+            // Seamless cyan-sky-blue status bar strip (never black!)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(statusBarFillColor)
+                    .windowInsetsTopHeight(WindowInsets.statusBars)
+            )
+        } else {
             addressBarSlot()
         }
 
@@ -612,7 +652,7 @@ fun BrowserScreen(
                     findTotalMatches = 0
                     tabManager.getActiveWebView()?.clearMatches()
                 },
-                modifier = if (prefs.addressBarAtBottom) Modifier.statusBarsPadding() else Modifier
+                modifier = Modifier
             )
         }
 
@@ -621,7 +661,6 @@ fun BrowserScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .then(if (prefs.addressBarAtBottom && !showFindBar) Modifier.statusBarsPadding() else Modifier)
         ) {
             if (UrlUtils.isHomeUrl(activeTab.url)) {
                 SpeedDialHome(
@@ -917,9 +956,12 @@ fun BrowserScreen(
             tab = activeTab,
             isBookmarked = isCurrentBookmarked,
             forceDarkEnabled = prefs.forceDarkWebPages,
+            pageZoomPercent = activePageZoom,
+            detectedMediaCount = activeTabDetectedMedia.size,
             onDismiss = { showMenuSheet = false },
             onGoBack = { tabManager.goBackInActiveTab() },
             onGoForward = { tabManager.goForwardInActiveTab() },
+            onReload = { tabManager.reloadOrStopActiveTab() },
             onToggleBookmark = {
                 scope.launch(Dispatchers.IO) {
                     val existing = database.bookmarkDao().findByUrl(activeTab.url)
@@ -988,6 +1030,25 @@ fun BrowserScreen(
                 scope.launch { settings.setForceDarkWebPages(enabled) }
                 tabManager.applyForceDarkToAllWebViews(enabled)
             },
+            onTranslateHindi = {
+                builtInPluginsController.translatePage(tabManager.getActiveWebView(), "hi")
+                Toast.makeText(context, "Translating page to Hindi…", Toast.LENGTH_SHORT).show()
+            },
+            onToggleReaderMode = {
+                builtInPluginsController.toggleReaderMode(tabManager.getActiveWebView())
+            },
+            onPageZoomChange = { pct ->
+                tabManager.setPageZoomForActiveTab(pct)
+            },
+            onShareCurrentUrl = {
+                if (!UrlUtils.isHomeUrl(activeTab.url)) {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, activeTab.url)
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Share link"))
+                }
+            },
             onFindInPage = { showFindBar = true },
             onSaveOfflineMhtml = {
                 val wv = tabManager.getActiveWebView()
@@ -1025,7 +1086,6 @@ fun BrowserScreen(
             onOpenShieldAndMedia = { showShieldAndMediaSheet = true },
             onOpenFormRecipes = { showFormRecipesSheet = true },
             onOpenPhotoResizer = { currentScreen = ActiveScreen.PHOTO_RESIZER },
-            onOpenPluginsAndScripts = { currentScreen = ActiveScreen.PLUGINS_SCRIPTS },
             onOpenPrivacyVault = { currentScreen = ActiveScreen.PRIVACY_VAULT },
             onOpenSettings = { currentScreen = ActiveScreen.SETTINGS }
         )
@@ -1129,15 +1189,55 @@ fun BrowserScreen(
         )
     }
 
+    val sslErr = pendingSslError
+    if (sslErr != null) {
+        AlertDialog(
+            onDismissRequest = { tabManager.resolvePendingSslError(proceed = false) },
+            title = { Text("Connection Security Warning") },
+            text = {
+                Text(
+                    "The SSL certificate for ${sslErr.host} could not be verified automatically. " +
+                        "Some Indian state portals (.gov.in / .nic.in) use legacy certificates. " +
+                        "Proceed only if you trust this website."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { tabManager.resolvePendingSslError(proceed = false) }) {
+                    Text("Go Back (Safe)", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { tabManager.resolvePendingSslError(proceed = true) }) {
+                    Text("Proceed Anyway", color = Color(0xFFDC2626))
+                }
+            }
+        )
+    }
+
     if (showMcpSheet) {
         McpConnectSheet(
             uiState = mcpState,
             savedRelayUrl = prefs.mcpRelayUrl,
+            universalDeviceKey = prefs.mcpUniversalKey,
             customBlockedDomains = prefs.customBlockedDomains,
             onSaveRelayUrl = { url -> scope.launch { settings.setMcpRelayUrl(url) } },
             onConnectRelay = { url ->
-                onRequestNotificationPermission()
-                mcpSessionManager.connectLiveRelay(url)
+                scope.launch {
+                    val deviceKey = settings.ensureMcpUniversalKey()
+                    onRequestNotificationPermission()
+                    mcpSessionManager.connectLiveRelay(url, deviceKey)
+                }
+            },
+            onRegenerateUniversalKey = {
+                scope.launch {
+                    mcpSessionManager.emergencyStop()
+                    settings.regenerateMcpUniversalKey()
+                    Toast.makeText(
+                        context,
+                        "Universal MCP Key reset! Old link permanently revoked.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             },
             onEmergencyStop = { mcpSessionManager.emergencyStop() },
             onCopyFormPrompt = {
