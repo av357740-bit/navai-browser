@@ -653,7 +653,7 @@ fun BrowserScreen(
                     }
                 )
             } else {
-                val activeWebView = remember(activeTab.id, hibernationStats.liveCount) {
+                val activeWebView = remember(activeTab.id, hibernationStats.liveWebViewCount) {
                     tabManager.getOrCreateWebView(activeTab)
                 }
 
