@@ -1,0 +1,6 @@
+{
+  "name": "NavAI Browser",
+  "description": "Lightweight Android Chromium-WebView mobile browser with zero-Android-Studio GitHub Actions APK builds, strict zero-PII privacy, offline Speed Dial, multi-tab incognito, and interactive web preview.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
