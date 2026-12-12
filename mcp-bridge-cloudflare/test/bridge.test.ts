@@ -60,8 +60,13 @@ class MockSqlStorage {
     if (q.startsWith('SELECT id, oauth_client_secret_hash, status FROM connectors WHERE oauth_client_id = ?')) {
       return { toArray: () => this.tables.connectors.filter((c) => c.oauth_client_id === bindings[0]) };
     }
-    if (q.startsWith('SELECT id, label, model_hint, token_prefix, oauth_client_id, status, created_at, connected_at, last_used_at, total_calls FROM connectors')) {
-      return { toArray: () => this.tables.connectors.slice().reverse() };
+    if (q.startsWith("SELECT id, label, model_hint, token_prefix, oauth_client_id, status, created_at, connected_at, last_used_at, total_calls FROM connectors WHERE status = 'ACTIVE'") || q.startsWith('SELECT id, label, model_hint, token_prefix, oauth_client_id, status, created_at, connected_at, last_used_at, total_calls FROM connectors')) {
+      return { toArray: () => this.tables.connectors.filter((c) => c.status === 'ACTIVE').slice().reverse() };
+    }
+    if (q.startsWith('UPDATE connectors SET connected_at = COALESCE(connected_at, ?) WHERE id = ?')) {
+      const c = this.tables.connectors.find((r) => r.id === bindings[1]);
+      if (c && c.connected_at == null) c.connected_at = bindings[0];
+      return { toArray: () => [] };
     }
     if (q.startsWith('UPDATE connectors SET connected_at = COALESCE(connected_at, ?), last_used_at = ?, total_calls = total_calls + 1 WHERE id = ?')) {
       const c = this.tables.connectors.find((r) => r.id === bindings[2]);
@@ -83,6 +88,10 @@ class MockSqlStorage {
     if (q.startsWith("UPDATE connectors SET status = 'REVOKED' WHERE id = ?")) {
       const c = this.tables.connectors.find((r) => r.id === bindings[0]);
       if (c) c.status = 'REVOKED';
+      return { toArray: () => [] };
+    }
+    if (q.startsWith('DELETE FROM connectors WHERE id = ?')) {
+      this.tables.connectors = this.tables.connectors.filter((r) => r.id !== bindings[0]);
       return { toArray: () => [] };
     }
     if (q.startsWith('UPDATE connectors SET label = ? WHERE id = ?')) {
@@ -124,6 +133,10 @@ class MockSqlStorage {
       if (c) c.used = 1;
       return { toArray: () => [] };
     }
+    if (q.startsWith('DELETE FROM oauth_codes WHERE connector_id = ?')) {
+      this.tables.oauth_codes = this.tables.oauth_codes.filter((r) => r.connector_id !== bindings[0]);
+      return { toArray: () => [] };
+    }
 
     // oauth_tokens
     if (q.startsWith('INSERT INTO oauth_tokens')) {
@@ -153,6 +166,10 @@ class MockSqlStorage {
       for (const t of this.tables.oauth_tokens) {
         if (t.connector_id === bindings[0]) t.revoked = 1;
       }
+      return { toArray: () => [] };
+    }
+    if (q.startsWith('DELETE FROM oauth_tokens WHERE connector_id = ?')) {
+      this.tables.oauth_tokens = this.tables.oauth_tokens.filter((t) => t.connector_id !== bindings[0]);
       return { toArray: () => [] };
     }
 
@@ -453,6 +470,56 @@ test('Full E2E: Connector Create -> MCP 10 Tools -> OAuth 2.1 PKCE -> Sarvam RES
     env
   );
   assert.equal(afterTermOAuth.status, 401);
+
+  const afterTermRefresh = await worker.fetch(
+    new Request('https://bridge.navai.test/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: tokenJson.refresh_token,
+      }).toString(),
+    }),
+    env
+  );
+  assert.equal(afterTermRefresh.status, 401);
+
+  const afterTermClientCreds = await worker.fetch(
+    new Request('https://bridge.navai.test/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'client_credentials',
+        client_id: created.oauthClientId,
+        client_secret: created.oauthClientSecret,
+      }).toString(),
+    }),
+    env
+  );
+  assert.equal(afterTermClientCreds.status, 401);
+
+  const afterListRes = await worker.fetch(
+    new Request('https://bridge.navai.test/api/device/connectors/list', {
+      method: 'GET',
+      headers: { 'X-Device-Id': deviceId, 'X-Device-Secret': deviceSecret },
+    }),
+    env
+  );
+  assert.equal(afterListRes.status, 200);
+  const afterListJson = (await afterListRes.json()) as { connectors: unknown[] };
+  assert.equal(afterListJson.connectors.length, 0);
+
+  const pingRes = await worker.fetch(
+    new Request('https://bridge.navai.test/api/device/ping', {
+      method: 'GET',
+      headers: { 'X-Device-Id': deviceId, 'X-Device-Secret': deviceSecret },
+    }),
+    env
+  );
+  assert.equal(pingRes.status, 200);
+  const pingJson = (await pingRes.json()) as { ok: boolean; version: string };
+  assert.equal(pingJson.ok, true);
+  assert.equal(pingJson.version, '1.3.0');
 });
 
 test('Daily Fair-Use Rate Limiter returns 429 once limit is exceeded', async () => {
@@ -638,3 +705,65 @@ test('OAuth Client ID/Secret (Basic & Post), Token Rotation, and connectedAt lif
   assert.equal(newBearerCheck.status, 200);
 });
 
+test('MCP initialize stamps connectedAt without tool call and revoke aborts in-flight call immediately', async () => {
+  const { env, instances } = createHarness('20');
+  const deviceId = 'devhandshakerev01';
+  const deviceSecret = 'handshake_revoke_secret_1234567890';
+
+  const createRes = await worker.fetch(
+    new Request('https://bridge.navai.test/api/device/connectors/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Device-Id': deviceId, 'X-Device-Secret': deviceSecret },
+      body: JSON.stringify({ label: 'Grok Live', modelHint: 'Grok AI' }),
+    }),
+    env
+  );
+  const created = (await createRes.json()) as { id: string; bearerToken: string };
+
+  // MCP initialize stamps connectedAt even while totalCalls === 0
+  const initRes = await worker.fetch(
+    new Request('https://bridge.navai.test/api/mcp', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${created.bearerToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+    }),
+    env
+  );
+  assert.equal(initRes.status, 200);
+
+  const listRes = await worker.fetch(
+    new Request('https://bridge.navai.test/api/device/connectors/list', {
+      method: 'GET',
+      headers: { 'X-Device-Id': deviceId, 'X-Device-Secret': deviceSecret },
+    }),
+    env
+  );
+  const listJson = (await listRes.json()) as {
+    connectors: Array<{ connectedAt: number | null; totalCalls: number }>;
+  };
+  assert.ok(listJson.connectors[0].connectedAt !== null);
+  assert.equal(listJson.connectors[0].totalCalls, 0);
+
+  // Attach socket that sends revoke instead of tool_result
+  const entry = instances.get(deviceId)!;
+  const mockWs = new MockWebSocket((raw) => {
+    const msg = JSON.parse(raw);
+    if (msg.type === 'tool_call') {
+      void entry.doObj.webSocketMessage(mockWs as unknown as WebSocket, JSON.stringify({ type: 'revoke' }));
+    }
+  });
+  entry.sockets.push(mockWs);
+
+  const abortedRes = await worker.fetch(
+    new Request('https://bridge.navai.test/api/v1/browser/get_screen_state', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${created.bearerToken}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    }),
+    env
+  );
+  assert.equal(abortedRes.status, 502);
+  const abortedJson = (await abortedRes.json()) as { error: string };
+  assert.match(abortedJson.error, /Emergency STOP/i);
+  assert.equal(mockWs.readyState, 3);
+});

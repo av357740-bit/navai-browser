@@ -51,8 +51,8 @@ export function buildOpenApiSpec(origin: string): Record<string, unknown> {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'NavAI Browser Live Automation API (Sarvam & Universal AI)',
-      version: '1.2.0',
+      title: 'NavAI Browser Live Automation API (Sarvam, Grok & Universal AI)',
+      version: '1.3.0',
       description: `Zero-PII live browser screen automation bridge powered by NavAI Browser (Architected by Pravej Ahmad). ${ASSISTANT_GUIDANCE}`,
     },
     servers: [{ url: cleanOrigin, description: 'NavAI Browser Free Cloudflare Bridge' }],

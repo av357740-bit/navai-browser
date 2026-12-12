@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NavAI Browser — Desktop v1.3.0</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="chrome-header">
+      <div class="tab-strip">
+        <div id="tab-list" class="tab-list"></div>
+        <button id="btn-new-tab" class="icon-btn" title="New Tab (Ctrl+T)">+</button>
+        <button id="btn-new-incognito" class="incognito-btn" title="New Private Tab (Ctrl+Shift+N)">Private</button>
+      </div>
+      <div class="omnibox-row">
+        <div class="nav-controls">
+          <button id="btn-back" class="icon-btn" title="Back (Alt+Left)">&#8592;</button>
+          <button id="btn-forward" class="icon-btn" title="Forward (Alt+Right)">&#8594;</button>
+          <button id="btn-reload" class="icon-btn" title="Reload (Ctrl+R)">&#8635;</button>
+          <button id="btn-home" class="icon-btn" title="Start Page">&#8962;</button>
+        </div>
+
+        <div class="url-bar-shell">
+          <div class="engine-picker-wrap">
+            <button id="btn-engine-picker" class="engine-picker-btn" title="Switch Search Engine">
+              <span id="active-engine-svg"></span>
+            </button>
+            <div id="engine-dropdown" class="engine-dropdown hidden"></div>
+          </div>
+          <input id="omnibox-input" type="text" placeholder="Search or enter website URL (Ctrl+L)" autocomplete="off" />
+          <button id="btn-bookmark" class="icon-btn mini-btn" title="Bookmark Page">&#9734;</button>
+          <button id="btn-sparkles-ai" class="sparkles-btn" title="Quick AI Status">&#10024; AI</button>
+        </div>
+
+        <button id="btn-adblock" class="secondary-btn" title="Toggle Offline AdBlock">Shield: 0</button>
+        <button id="btn-find" class="icon-btn" title="Find in Page (Ctrl+F)">&#128269;</button>
+        <button id="btn-library" class="secondary-btn" title="Bookmarks, History & Downloads">Library</button>
+        <button id="btn-settings" class="settings-btn" title="Settings & AI Automation">AI Automation</button>
+      </div>
+
+      <div id="find-bar" class="find-bar hidden">
+        <input id="find-input" type="text" placeholder="Find on page..." />
+        <button id="btn-find-prev" class="secondary-btn">Prev</button>
+        <button id="btn-find-next" class="secondary-btn">Next</button>
+        <button id="btn-find-close" class="icon-btn">&times;</button>
+      </div>
+
+      <div id="ai-live-banner" class="ai-live-banner hidden">
+        <span id="ai-live-text" class="ai-live-text"></span>
+        <div class="ai-live-actions">
+          <button id="btn-resume-human" class="resume-btn hidden">Resume AI</button>
+          <button id="btn-emergency-stop" class="stop-btn">STOP AI</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="viewport-area" class="viewport-area">
+      <!-- Speed Dial Home rendered when active tab URL is navai://home -->
+      <section id="home-view" class="home-view">
+        <div class="home-brand">
+          <div class="brand-mark">N</div>
+          <div>
+            <h1>NavAI Browser</h1>
+            <p class="brand-sub">Powered by Pravej Ahmad · Zero-PII Desktop Edition</p>
+          </div>
+        </div>
+        <div class="home-search-box">
+          <span id="home-engine-svg"></span>
+          <input id="home-search-input" type="text" placeholder="Search securely or enter URL..." />
+          <button id="btn-home-go" class="primary-btn">Go</button>
+        </div>
+        <div class="quick-links-grid">
+          <button class="quick-tile" data-url="https://serviceonline.bihar.gov.in/">RTPS Bihar</button>
+          <button class="quick-tile" data-url="https://scholarships.gov.in/">NSP Portal</button>
+          <button class="quick-tile" data-url="https://ssc.gov.in/">SSC Portal</button>
+          <button class="quick-tile" data-url="https://en.wikipedia.org/">Wikipedia</button>
+        </div>
+      </section>
+
+      <!-- Library Modal (Bookmarks / History / Downloads) -->
+      <section id="library-modal" class="overlay-backdrop hidden">
+        <div class="panel-card automation-card">
+          <div class="panel-head">
+            <div>
+              <h2>Browser Library</h2>
+              <p class="panel-sub">Saved locally on this PC · Zero-PII</p>
+            </div>
+            <button id="btn-close-library" class="icon-btn">&times;</button>
+          </div>
+          <div class="preset-pills">
+            <button class="preset-btn lib-tab active" data-lib="bookmarks">Bookmarks</button>
+            <button class="preset-btn lib-tab" data-lib="history">History</button>
+            <button class="preset-btn lib-tab" data-lib="downloads">Downloads</button>
+          </div>
+          <div id="library-content" class="item-stack"></div>
+        </div>
+      </section>
+
+      <!-- Sparkles Quick Status Popover -->
+      <section id="quick-ai-modal" class="overlay-backdrop hidden">
+        <div class="panel-card quick-ai-card">
+          <div class="panel-head">
+            <h2>Quick AI Bridge Status</h2>
+            <button id="btn-close-quick-ai" class="icon-btn">&times;</button>
+          </div>
+          <p id="quick-ai-status-line" class="status-line"></p>
+          <div id="quick-ai-models" class="item-stack"></div>
+          <div class="panel-actions">
+            <button id="btn-quick-open-automation" class="primary-btn">Open AI Automation</button>
+            <button id="btn-quick-stop" class="danger-btn hidden">Emergency STOP</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Settings -> AI Automation Overlay -->
+      <section id="automation-overlay" class="overlay-backdrop hidden">
+        <div class="panel-card automation-card">
+          <div class="panel-head">
+            <div>
+              <h2>AI Automation Hub</h2>
+              <p class="panel-sub">Zero-PII Cloudflare MCP Bridge · Grok · Sarvam · Custom APIs</p>
+            </div>
+            <button id="btn-close-automation" class="icon-btn">&times;</button>
+          </div>
+
+          <div class="preset-pills">
+            <button id="tab-live-mcp" class="preset-btn active">Live AI Bridge &amp; Custom APIs</button>
+            <button id="tab-free-copy" class="preset-btn">Free Copy-Paste AI (Offline)</button>
+          </div>
+
+          <div id="panel-live-mcp" class="item-stack">
+            <div class="bridge-box">
+              <label for="bridge-url-input">Cloudflare Bridge URL</label>
+              <div class="bridge-row">
+                <input id="bridge-url-input" type="text" />
+                <button id="btn-test-connect" class="primary-btn">Connect &amp; Test Bridge</button>
+              </div>
+              <p id="bridge-test-feedback" class="feedback-line"></p>
+            </div>
+
+            <div class="generator-box">
+              <h3>Generate Connector</h3>
+              <div class="preset-pills" id="preset-row">
+                <button class="preset-btn active" data-preset="Sarvam AI">Sarvam AI</button>
+                <button class="preset-btn" data-preset="ChatGPT">ChatGPT</button>
+                <button class="preset-btn" data-preset="Claude">Claude</button>
+                <button class="preset-btn" data-preset="Gemini">Gemini</button>
+                <button class="preset-btn" data-preset="Grok AI">Grok AI</button>
+                <button class="preset-btn" data-preset="Cursor">Cursor</button>
+              </div>
+              <div class="bridge-row">
+                <input id="connector-label-input" type="text" value="Sarvam AI Agent" placeholder="Connector Name" />
+                <button id="btn-generate-connector" class="primary-btn">Generate Connector</button>
+              </div>
+              <p id="connector-feedback" class="feedback-line"></p>
+            </div>
+
+            <div class="split-columns">
+              <div class="list-col">
+                <div class="col-head">
+                  <h3>Connected AI Models</h3>
+                  <span id="connected-count" class="count-text">0 live</span>
+                </div>
+                <div id="connected-list" class="item-stack"></div>
+
+                <h3 class="sub-head">Ready Credentials (Awaiting Handshake)</h3>
+                <div id="awaiting-list" class="item-stack"></div>
+              </div>
+
+              <div class="list-col">
+                <div class="col-head">
+                  <h3>Custom APIs</h3>
+                  <button id="btn-open-custom-api" class="secondary-btn">+ Add Custom API</button>
+                </div>
+                <p id="custom-api-feedback" class="feedback-line"></p>
+                <div id="custom-api-list" class="item-stack"></div>
+              </div>
+            </div>
+          </div>
+
+          <div id="panel-free-copy" class="item-stack hidden">
+            <div class="bridge-box">
+              <h3>Free Copy-Paste AI Mode (100% Free, No Bridge Required)</h3>
+              <p class="panel-sub">Copy the current webpage form structure, paste into Sarvam AI / ChatGPT / Claude / Grok, then paste the AI JSON reply below.</p>
+              <div class="bridge-row">
+                <button id="btn-copy-form-prompt" class="primary-btn">Copy Active Page Form Prompt</button>
+              </div>
+              <textarea id="zero-mcp-json" rows="6" placeholder='[{"type":"fill","id":"n_1","value":"..."}]'></textarea>
+              <div class="panel-actions">
+                <button id="btn-run-zero-mcp" class="primary-btn">Execute AI Action Plan</button>
+              </div>
+              <p id="zero-mcp-feedback" class="feedback-line"></p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Add Custom API Modal -->
+      <section id="custom-api-modal" class="overlay-backdrop hidden">
+        <div class="panel-card custom-api-card">
+          <div class="panel-head">
+            <div>
+              <h2>Add Custom API</h2>
+              <p class="panel-sub">Store a key for an external API locally. Keys are obfuscated and never shown again.</p>
+            </div>
+            <button id="btn-close-custom-api" class="icon-btn">&times;</button>
+          </div>
+          <div class="form-stack">
+            <label>Name <input id="api-name" type="text" placeholder="e.g. Sarvam AI Custom" /></label>
+            <label>Description <input id="api-desc" type="text" placeholder="Explain what this does in a few words" /></label>
+            <label>API host <input id="api-host" type="text" placeholder="api.sarvam.ai or *.example.com" /></label>
+            <label>How the API authenticates
+              <select id="api-auth-method">
+                <option value="Bearer Token">Bearer Token</option>
+                <option value="Basic Authentication Header">Basic Authentication Header</option>
+                <option value="Custom Header">Custom Header</option>
+              </select>
+            </label>
+            <label id="api-header-wrap" class="hidden">Custom Header Name <input id="api-header-name" type="text" value="X-API-Key" placeholder="X-API-Key" /></label>
+            <label>Token <input id="api-token" type="password" placeholder="sk-live..." /></label>
+            <label class="checkbox-row"><input id="api-use-chats" type="checkbox" checked /> Use in my chats</label>
+            <p id="api-error" class="error-line hidden"></p>
+          </div>
+          <div class="modal-footer">
+            <button id="btn-cancel-custom-api" class="secondary-btn">Back</button>
+            <button id="btn-save-custom-api" class="primary-btn">Save</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="renderer.js"></script>
+</body>
+</html>

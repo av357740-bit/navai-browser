@@ -302,6 +302,15 @@ export class DeviceBridgeDO {
     return { allowed: true, used: current + 1, limit };
   }
 
+  private recordConnectorHandshake(connectorId: string): void {
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      'UPDATE connectors SET connected_at = COALESCE(connected_at, ?) WHERE id = ?',
+      now,
+      connectorId
+    );
+  }
+
   private recordConnectorUsage(connectorId: string): void {
     const now = Date.now();
     this.ctx.storage.sql.exec(
@@ -335,7 +344,7 @@ export class DeviceBridgeDO {
         ok: false,
         offline: true,
         error:
-          'NavAI Browser is currently offline on your phone. Please open NavAI Browser on your Android phone and tap Resume / Live Bridge.',
+          'NavAI Browser is currently offline on your device. Please open NavAI Browser on your Android phone or PC Desktop and tap Connect / Start Live Bridge.',
       };
     }
 
@@ -353,6 +362,7 @@ export class DeviceBridgeDO {
             callId,
             name: toolName,
             arguments: args || {},
+            connectorId: connector.connectorId,
             connectorLabel: connector.label,
           })
         );
@@ -405,7 +415,7 @@ export class DeviceBridgeDO {
         JSON.stringify({
           type: 'bridge_connected',
           deviceId,
-          protocol: 'navai-v1.2.0',
+          protocol: 'navai-v1.3.0',
           zeroPii: true,
           ts: Date.now(),
         })
@@ -453,6 +463,18 @@ export class DeviceBridgeDO {
     }
 
     const path = url.pathname;
+
+    // GET /api/device/ping (Explicit reachability & bridge health check)
+    if (path === '/api/device/ping' && request.method === 'GET') {
+      return jsonResponse(request, {
+        ok: true,
+        service: 'navai-mcp-bridge',
+        version: '1.3.0',
+        deviceId,
+        online: this.getActiveDeviceSocket() !== null,
+        serverTime: Date.now(),
+      });
+    }
 
     // POST /api/device/connectors/create
     if (path === '/api/device/connectors/create' && request.method === 'POST') {
@@ -521,7 +543,7 @@ export class DeviceBridgeDO {
       const rows = this.ctx.storage.sql
         .exec(
           `SELECT id, label, model_hint, token_prefix, oauth_client_id, status, created_at, connected_at, last_used_at, total_calls
-           FROM connectors ORDER BY created_at DESC`
+           FROM connectors WHERE status = 'ACTIVE' ORDER BY created_at DESC`
         )
         .toArray();
       const day = utcDayKey();
@@ -582,13 +604,14 @@ export class DeviceBridgeDO {
       });
     }
 
-    // DELETE /api/device/connectors/:id (Instant Terminate!)
+    // DELETE /api/device/connectors/:id (Permanent Terminate — purges tokens, codes, and connector record forever)
     const deleteMatch = path.match(/^\/api\/device\/connectors\/([a-zA-Z0-9_-]+)$/);
     if (deleteMatch && request.method === 'DELETE') {
       const connectorId = deleteMatch[1];
-      this.ctx.storage.sql.exec("UPDATE connectors SET status = 'REVOKED' WHERE id = ?", connectorId);
-      this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked = 1 WHERE connector_id = ?', connectorId);
-      return jsonResponse(request, { ok: true, id: connectorId, status: 'REVOKED' });
+      this.ctx.storage.sql.exec('DELETE FROM oauth_tokens WHERE connector_id = ?', connectorId);
+      this.ctx.storage.sql.exec('DELETE FROM oauth_codes WHERE connector_id = ?', connectorId);
+      this.ctx.storage.sql.exec('DELETE FROM connectors WHERE id = ?', connectorId);
+      return jsonResponse(request, { ok: true, id: connectorId, status: 'TERMINATED', deleted: true });
     }
 
     // PATCH /api/device/connectors/:id/rename
@@ -939,6 +962,8 @@ export class DeviceBridgeDO {
       now + REFRESH_TOKEN_TTL_MS
     );
 
+    this.recordConnectorHandshake(connectorId);
+
     return jsonResponse(request, {
       access_token: accessToken,
       token_type: 'Bearer',
@@ -964,12 +989,13 @@ export class DeviceBridgeDO {
 
     // Streamable HTTP SSE support for clients that open GET /api/mcp
     if (request.method === 'GET') {
+      this.recordConnectorHandshake(connector.connectorId);
       const encoder = new TextEncoder();
       const stream = new ReadableStream({
         start(controller) {
           controller.enqueue(
             encoder.encode(
-              `event: ready\ndata: ${JSON.stringify({ service: 'navai-browser-mcp', version: '1.2.0', connector: connector.label })}\n\n`
+              `event: ready\ndata: ${JSON.stringify({ service: 'navai-browser-mcp', version: '1.3.0', connector: connector.label })}\n\n`
             )
           );
           controller.close();
@@ -1016,6 +1042,7 @@ export class DeviceBridgeDO {
     }
 
     if (method === 'initialize') {
+      this.recordConnectorHandshake(connector.connectorId);
       return jsonResponse(request, {
         jsonrpc: '2.0',
         id,
@@ -1024,7 +1051,7 @@ export class DeviceBridgeDO {
           capabilities: { tools: { listChanged: false } },
           serverInfo: {
             name: 'navai-browser-live-bridge',
-            version: '1.2.0',
+            version: '1.3.0',
           },
           instructions: ASSISTANT_GUIDANCE,
         },
@@ -1032,6 +1059,7 @@ export class DeviceBridgeDO {
     }
 
     if (method === 'tools/list') {
+      this.recordConnectorHandshake(connector.connectorId);
       return jsonResponse(request, {
         jsonrpc: '2.0',
         id,
@@ -1179,6 +1207,20 @@ export class DeviceBridgeDO {
 
     if (msg.type === 'ping') {
       ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+      return;
+    }
+
+    if (msg.type === 'revoke') {
+      for (const [callId, pending] of this.pendingCalls.entries()) {
+        clearTimeout(pending.timer);
+        pending.reject(new Error('Automation stopped by user (Emergency STOP)'));
+        this.pendingCalls.delete(callId);
+      }
+      try {
+        ws.close(1000, 'Emergency STOP');
+      } catch {
+        // ignore
+      }
       return;
     }
 

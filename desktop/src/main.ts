@@ -1,0 +1,1498 @@
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  ipcMain,
+  Menu,
+  Notification,
+  session,
+  shell,
+  WebContentsView
+} from 'electron';
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import WebSocket from 'ws';
+
+interface DesktopTab {
+  id: string;
+  title: string;
+  url: string;
+  isIncognito: boolean;
+  isLoading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+}
+
+interface BookmarkRecord {
+  id: string;
+  title: string;
+  url: string;
+  createdAt: number;
+}
+
+interface HistoryRecord {
+  id: string;
+  title: string;
+  url: string;
+  visitedAt: number;
+}
+
+interface DownloadRecord {
+  id: string;
+  fileName: string;
+  sourceUrl: string;
+  savePath: string;
+  receivedBytes: number;
+  totalBytes: number;
+  status: 'Downloading' | 'Completed' | 'Failed';
+  createdAt: number;
+}
+
+interface CosmeticRuleRecord {
+  host: string;
+  selector: string;
+}
+
+interface SavedConnector {
+  id: string;
+  label: string;
+  modelHint: string;
+  bearerToken: string;
+  tokenPrefix: string;
+  oauthClientId: string;
+  oauthClientSecret: string;
+  status: string;
+  createdAt: number;
+  connectedAt: number | null;
+  lastUsedAt: number | null;
+  totalCalls: number;
+  mcpUrl: string;
+  mcpUrlShort: string;
+  mcpUrlWithKey: string;
+  sarvamRestBaseUrl: string;
+  openApiSpecUrl: string;
+  oauthAuthorizeUrl: string;
+  oauthTokenUrl: string;
+}
+
+interface CustomApiRecord {
+  id: string;
+  name: string;
+  description: string;
+  apiHost: string;
+  authMethod: 'Bearer Token' | 'Basic Authentication Header' | 'Custom Header';
+  headerName: string;
+  obfuscatedToken: string;
+  tokenPreview: string;
+  useInMyChats: boolean;
+  createdAt: number;
+}
+
+interface StoredConfig {
+  deviceId: string;
+  deviceSecret: string;
+  bridgeUrl: string;
+  searchEngineId: string;
+  adBlockEnabled: boolean;
+  blockedAdsCount: number;
+  defaultConnectorId: string;
+  connectors: SavedConnector[];
+  customApis: CustomApiRecord[];
+  bookmarks: BookmarkRecord[];
+  history: HistoryRecord[];
+  downloads: DownloadRecord[];
+  cosmeticRules: CosmeticRuleRecord[];
+}
+
+const DEFAULT_BRIDGE_URL = 'https://navai-mcp-bridge.workers.dev';
+const HOME_URL = 'navai://home';
+
+const SEARCH_ENGINES: Record<string, { id: string; name: string; searchTemplate: string }> = {
+  google: { id: 'google', name: 'Google', searchTemplate: 'https://www.google.com/search?q=' },
+  duckduckgo: { id: 'duckduckgo', name: 'DuckDuckGo', searchTemplate: 'https://duckduckgo.com/?q=' },
+  brave: { id: 'brave', name: 'Brave Search', searchTemplate: 'https://search.brave.com/search?q=' },
+  bing: { id: 'bing', name: 'Microsoft Bing', searchTemplate: 'https://www.bing.com/search?q=' },
+  ecosia: { id: 'ecosia', name: 'Ecosia', searchTemplate: 'https://www.ecosia.org/search?q=' },
+  yahoo: { id: 'yahoo', name: 'Yahoo', searchTemplate: 'https://search.yahoo.com/search?p=' },
+  yandex: { id: 'yandex', name: 'Yandex', searchTemplate: 'https://yandex.com/search/?text=' }
+};
+
+const SENSITIVE_HOST_KEYWORDS = [
+  'uidai.gov.in',
+  'myaadhaar.uidai.gov.in',
+  'incometax.gov.in',
+  'onlinesbi',
+  'hdfcbank',
+  'icicibank',
+  'axisbank',
+  'kotak',
+  'paytm',
+  'phonepe',
+  'razorpay',
+  'billdesk',
+  'ccavenue',
+  'npci.org.in',
+  'paypal.com',
+  'stripe.com'
+];
+
+const AD_BLOCK_HOSTS = [
+  'doubleclick.net',
+  'googlesyndication.com',
+  'googleadservices.com',
+  'adservice.google.com',
+  'pagead2.googlesyndication.com',
+  'taboola.com',
+  'outbrain.com',
+  'popads.net',
+  'propellerads.com',
+  'adnxs.com',
+  'criteo.com',
+  'scorecardresearch.com',
+  'connect.facebook.net'
+];
+
+let mainWindow: BrowserWindow | null = null;
+const tabViews = new Map<string, WebContentsView>();
+let tabs: DesktopTab[] = [];
+let activeTabId = '';
+let isOverlayOpen = false;
+let findBarVisible = false;
+
+let bridgeStatus: 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'PAUSED_FOR_HUMAN' | 'ERROR' = 'DISCONNECTED';
+let bridgeReachable: boolean | null = null;
+let bridgeTestMessage = '';
+let liveActionMessage = '';
+let humanPause: { reason: string; message: string; fieldId?: string } | null = null;
+let dailyQuotaUsed = 0;
+let dailyQuotaLimit = 400;
+let wsClient: WebSocket | null = null;
+let heartbeatTimer: NodeJS.Timeout | null = null;
+let pendingHumanResumeResolve: ((resumed: boolean) => void) | null = null;
+
+function configPath(): string {
+  return path.join(app.getPath('userData'), 'navai-config.json');
+}
+
+function loadConfig(): StoredConfig {
+  const file = configPath();
+  if (fs.existsSync(file)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<StoredConfig>;
+      if (parsed.deviceId && parsed.deviceSecret) {
+        return {
+          deviceId: parsed.deviceId,
+          deviceSecret: parsed.deviceSecret,
+          bridgeUrl: parsed.bridgeUrl || DEFAULT_BRIDGE_URL,
+          searchEngineId: parsed.searchEngineId || 'google',
+          adBlockEnabled: parsed.adBlockEnabled !== false,
+          blockedAdsCount: Number(parsed.blockedAdsCount || 0),
+          defaultConnectorId: parsed.defaultConnectorId || '',
+          connectors: Array.isArray(parsed.connectors) ? parsed.connectors : [],
+          customApis: Array.isArray(parsed.customApis) ? parsed.customApis : [],
+          bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
+          history: Array.isArray(parsed.history) ? parsed.history : [],
+          downloads: Array.isArray(parsed.downloads) ? parsed.downloads : [],
+          cosmeticRules: Array.isArray(parsed.cosmeticRules) ? parsed.cosmeticRules : []
+        };
+      }
+    } catch {
+      // regenerate clean defaults below
+    }
+  }
+  const initial: StoredConfig = {
+    deviceId: 'nvpc-' + crypto.randomBytes(6).toString('hex'),
+    deviceSecret: crypto.randomBytes(24).toString('hex'),
+    bridgeUrl: DEFAULT_BRIDGE_URL,
+    searchEngineId: 'google',
+    adBlockEnabled: true,
+    blockedAdsCount: 0,
+    defaultConnectorId: '',
+    connectors: [],
+    customApis: [],
+    bookmarks: [
+      {
+        id: 'bm-rtps',
+        title: 'RTPS Bihar — ServicePlus',
+        url: 'https://serviceonline.bihar.gov.in/',
+        createdAt: Date.now()
+      }
+    ],
+    history: [],
+    downloads: [],
+    cosmeticRules: []
+  };
+  saveConfig(initial);
+  return initial;
+}
+
+function saveConfig(cfg: StoredConfig): void {
+  try {
+    fs.mkdirSync(path.dirname(configPath()), { recursive: true });
+    fs.writeFileSync(configPath(), JSON.stringify(cfg, null, 2), 'utf8');
+  } catch {
+    // ignore disk errors cleanly
+  }
+}
+
+let config: StoredConfig;
+
+function normalizeBridgeHttpUrl(rawUrl?: string): string {
+  const candidate = (rawUrl || config.bridgeUrl || DEFAULT_BRIDGE_URL).trim().replace(/\/+$/, '');
+  const httpUrl = candidate
+    .replace(/^wss:\/\//i, 'https://')
+    .replace(/^ws:\/\//i, 'http://')
+    .replace(/\/ws\/device$/i, '');
+  if (httpUrl.startsWith('https://') || httpUrl.startsWith('http://')) {
+    return httpUrl;
+  }
+  return `https://${httpUrl}`;
+}
+
+function isHostAllowedForBridge(httpOrigin: string): boolean {
+  try {
+    const parsed = new URL(httpOrigin);
+    if (parsed.protocol === 'https:') return true;
+    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  } catch {
+    return false;
+  }
+}
+
+function hydrateConnector(origin: string, raw: Partial<SavedConnector>): SavedConnector {
+  const token = raw.bearerToken || '';
+  return {
+    id: raw.id || '',
+    label: raw.label || 'Universal AI',
+    modelHint: raw.modelHint || 'Universal AI',
+    bearerToken: token,
+    tokenPrefix: raw.tokenPrefix || '',
+    oauthClientId: raw.oauthClientId || '',
+    oauthClientSecret: raw.oauthClientSecret || '',
+    status: raw.status || 'ACTIVE',
+    createdAt: raw.createdAt || Date.now(),
+    connectedAt: typeof raw.connectedAt === 'number' && raw.connectedAt > 0 ? raw.connectedAt : null,
+    lastUsedAt: typeof raw.lastUsedAt === 'number' && raw.lastUsedAt > 0 ? raw.lastUsedAt : null,
+    totalCalls: Number(raw.totalCalls || 0),
+    mcpUrl: raw.mcpUrl || `${origin}/api/mcp`,
+    mcpUrlShort: raw.mcpUrlShort || `${origin}/mcp`,
+    mcpUrlWithKey: raw.mcpUrlWithKey || (token ? `${origin}/api/mcp?key=${token}` : `${origin}/api/mcp`),
+    sarvamRestBaseUrl: raw.sarvamRestBaseUrl || `${origin}/api/v1/browser`,
+    openApiSpecUrl: raw.openApiSpecUrl || `${origin}/openapi.json`,
+    oauthAuthorizeUrl: raw.oauthAuthorizeUrl || `${origin}/oauth/authorize`,
+    oauthTokenUrl: raw.oauthTokenUrl || `${origin}/oauth/token`
+  };
+}
+
+function maskTokenPreview(rawToken: string): string {
+  const clean = rawToken.trim();
+  if (clean.length <= 8) return '••••••••';
+  return `${clean.slice(0, 4)}••••••••${clean.slice(-4)}`;
+}
+
+function obfuscateToken(rawToken: string, salt: string): string {
+  const buf = Buffer.from(rawToken.trim(), 'utf8');
+  const key = Buffer.from(salt || 'navai_desktop_salt', 'utf8');
+  const out = Buffer.alloc(buf.length);
+  for (let i = 0; i < buf.length; i++) {
+    out[i] = buf[i] ^ key[i % key.length];
+  }
+  return out.toString('hex');
+}
+
+function deobfuscateToken(hexToken: string, salt: string): string {
+  if (!hexToken || hexToken.length % 2 !== 0) return '';
+  try {
+    const buf = Buffer.from(hexToken, 'hex');
+    const key = Buffer.from(salt || 'navai_desktop_salt', 'utf8');
+    const out = Buffer.alloc(buf.length);
+    for (let i = 0; i < buf.length; i++) {
+      out[i] = buf[i] ^ key[i % key.length];
+    }
+    return out.toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function normalizeAndValidateHttpsHost(rawHost: string): { ok: true; host: string } | { ok: false; error: string } {
+  const clean = rawHost
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .toLowerCase();
+  if (!clean || clean.includes(' ') || !clean.includes('.')) {
+    return { ok: false, error: 'Enter a valid public HTTPS host (e.g. api.sarvam.ai or *.example.com).' };
+  }
+  const bare = clean.replace(/^\*\./, '');
+  if (bare === 'localhost' || bare.startsWith('127.') || bare.startsWith('10.') || bare.startsWith('192.168.')) {
+    return { ok: false, error: 'Public HTTPS host only (localhost/private IPs are blocked).' };
+  }
+  return { ok: true, host: clean };
+}
+
+function resolveUserNavigation(input: string, searchEngineId: string): string {
+  const trimmed = input.trim();
+  if (!trimmed || trimmed === HOME_URL || trimmed === 'about:blank') return HOME_URL;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (!/\s/.test(trimmed) && (trimmed.includes('.') || trimmed.startsWith('localhost'))) {
+    return `https://${trimmed}`;
+  }
+  const engine = SEARCH_ENGINES[searchEngineId] || SEARCH_ENGINES.google;
+  return `${engine.searchTemplate}${encodeURIComponent(trimmed)}`;
+}
+
+function isSensitiveUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return SENSITIVE_HOST_KEYWORDS.some((kw) => host === kw || host.endsWith(`.${kw}`) || host.includes(kw));
+  } catch {
+    return false;
+  }
+}
+
+function isSafeGovtHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return h.endsWith('.gov.in') || h.endsWith('.nic.in') || h.endsWith('.ac.in');
+}
+
+function isAdHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return AD_BLOCK_HOSTS.some((bad) => h === bad || h.endsWith(`.${bad}`));
+}
+
+function hasAiBannerVisible(): boolean {
+  return bridgeStatus === 'CONNECTED' || bridgeStatus === 'CONNECTING' || bridgeStatus === 'PAUSED_FOR_HUMAN' || Boolean(humanPause);
+}
+
+function syncViewBounds(): void {
+  if (!mainWindow) return;
+  const [winW, winH] = mainWindow.getContentSize();
+  const topOffset = 92 + (hasAiBannerVisible() ? 38 : 0) + (findBarVisible ? 38 : 0);
+  const activeTab = tabs.find((t) => t.id === activeTabId);
+  const showActiveWeb = Boolean(activeTab && activeTab.url !== HOME_URL && !isOverlayOpen);
+
+  for (const [id, view] of tabViews.entries()) {
+    const visible = showActiveWeb && id === activeTabId;
+    view.setVisible(visible);
+    if (visible) {
+      view.setBounds({
+        x: 0,
+        y: topOffset,
+        width: Math.max(320, winW),
+        height: Math.max(180, winH - topOffset)
+      });
+    }
+  }
+}
+
+function serializeState() {
+  return {
+    version: '1.3.0',
+    tabs,
+    activeTabId,
+    searchEngineId: config.searchEngineId,
+    adBlockEnabled: config.adBlockEnabled,
+    blockedAdsCount: config.blockedAdsCount,
+    bridgeUrl: config.bridgeUrl,
+    deviceId: config.deviceId,
+    bridgeStatus,
+    bridgeReachable,
+    bridgeTestMessage,
+    liveActionMessage,
+    humanPause,
+    defaultConnectorId: config.defaultConnectorId,
+    connectors: config.connectors,
+    customApis: config.customApis.map((api) => ({
+      ...api,
+      obfuscatedToken: undefined
+    })),
+    bookmarks: config.bookmarks,
+    history: config.history.slice(0, 100),
+    downloads: config.downloads.slice(0, 50),
+    dailyQuotaUsed,
+    dailyQuotaLimit
+  };
+}
+
+function broadcastState(): void {
+  syncViewBounds();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('navai:state-update', serializeState());
+  }
+}
+
+function loadDomBridgeScript(): string {
+  const candidates = [
+    path.join(__dirname, 'navai_dom_bridge.js'),
+    path.resolve(__dirname, '..', '..', 'app', 'src', 'main', 'assets', 'js', 'navai_dom_bridge.js')
+  ];
+  for (const file of candidates) {
+    if (fs.existsSync(file)) {
+      return fs.readFileSync(file, 'utf8');
+    }
+  }
+  return '';
+}
+
+function applyCosmeticRulesToWebContents(wc: any): void {
+  try {
+    const currentUrl = String(wc.getURL() || '');
+    if (!/^https?:\/\//i.test(currentUrl)) return;
+    const host = new URL(currentUrl).hostname.toLowerCase();
+    const matching = config.cosmeticRules.filter((r) => r.host.toLowerCase() === host);
+    if (matching.length === 0) return;
+    const css = matching.map((r) => `${r.selector} { display: none !important; }`).join('\n');
+    void wc.insertCSS(css).catch(() => undefined);
+  } catch {
+    // ignore invalid URL
+  }
+}
+
+function attachAdBlockToSession(targetSession: any): void {
+  if (!targetSession?.webRequest?.onBeforeRequest) return;
+  targetSession.webRequest.onBeforeRequest(
+    { urls: ['*://*/*'] },
+    (details: { url: string; resourceType?: string; referrer?: string }, callback: (resp: { cancel?: boolean }) => void) => {
+      if (!config?.adBlockEnabled || details.resourceType === 'mainFrame') {
+        callback({});
+        return;
+      }
+      try {
+        const reqHost = new URL(details.url).hostname.toLowerCase();
+        const refHost = details.referrer ? new URL(details.referrer).hostname.toLowerCase() : '';
+        if (isSafeGovtHost(reqHost) || (refHost && isSafeGovtHost(refHost))) {
+          callback({});
+          return;
+        }
+        if (isAdHost(reqHost)) {
+          config.blockedAdsCount += 1;
+          callback({ cancel: true });
+          return;
+        }
+      } catch {
+        // allow malformed URL
+      }
+      callback({});
+    }
+  );
+}
+
+function recordHistoryVisit(title: string, url: string, isIncognito: boolean): void {
+  if (isIncognito || !url || url === HOME_URL || url.startsWith('about:')) return;
+  const last = config.history[0];
+  if (last && last.url === url && Date.now() - last.visitedAt < 5000) return;
+  config.history = [
+    {
+      id: 'hist_' + crypto.randomBytes(4).toString('hex'),
+      title: title || url,
+      url,
+      visitedAt: Date.now()
+    },
+    ...config.history.slice(0, 199)
+  ];
+  saveConfig(config);
+}
+
+function createTab(opts: { url?: string; isIncognito?: boolean } = {}): DesktopTab {
+  const id = 'tab_' + crypto.randomBytes(4).toString('hex');
+  const isIncognito = Boolean(opts.isIncognito);
+  const targetUrl = resolveUserNavigation(opts.url || HOME_URL, config.searchEngineId);
+
+  const tab: DesktopTab = {
+    id,
+    title: isIncognito ? 'Private Tab' : targetUrl === HOME_URL ? 'NavAI Start' : targetUrl,
+    url: targetUrl,
+    isIncognito,
+    isLoading: targetUrl !== HOME_URL,
+    canGoBack: false,
+    canGoForward: false
+  };
+
+  const partition = isIncognito ? `incognito-${id}` : 'persist:navai-main';
+  const tabSession = session.fromPartition ? session.fromPartition(partition) : session.defaultSession;
+  if (isIncognito && tabSession) {
+    attachAdBlockToSession(tabSession);
+  }
+
+  const view = new WebContentsView({
+    webPreferences: {
+      partition,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+
+  const wc = view.webContents;
+  const syncFromWc = () => {
+    const currentUrl = wc.getURL();
+    if (currentUrl && !currentUrl.startsWith('about:blank')) {
+      tab.url = currentUrl;
+    }
+    const title = wc.getTitle();
+    if (title) {
+      tab.title = title;
+    }
+    tab.canGoBack = wc.navigationHistory.canGoBack();
+    tab.canGoForward = wc.navigationHistory.canGoForward();
+    broadcastState();
+  };
+
+  wc.on('did-start-loading', () => {
+    if (tab.url !== HOME_URL) {
+      tab.isLoading = true;
+      broadcastState();
+    }
+  });
+
+  wc.on('did-stop-loading', () => {
+    tab.isLoading = false;
+    syncFromWc();
+    recordHistoryVisit(tab.title, tab.url, tab.isIncognito);
+  });
+
+  wc.on('page-title-updated', (_event: unknown, title: string) => {
+    if (title) {
+      tab.title = title;
+      broadcastState();
+    }
+  });
+
+  wc.on('did-navigate', syncFromWc);
+  wc.on('did-navigate-in-page', syncFromWc);
+  wc.on('dom-ready', () => applyCosmeticRulesToWebContents(wc));
+
+  wc.on('did-finish-load', () => {
+    applyCosmeticRulesToWebContents(wc);
+    if (!tab.isIncognito && !isSensitiveUrl(wc.getURL())) {
+      const bridgeCode = loadDomBridgeScript();
+      if (bridgeCode) {
+        void wc.executeJavaScript(bridgeCode).catch(() => undefined);
+      }
+    }
+  });
+
+  // 10-Item Quetta-style Native Desktop Right-Click Context Menu
+  wc.on('context-menu', (_event: unknown, params: { linkURL?: string; linkText?: string; selectionText?: string; x?: number; y?: number }) => {
+    const linkUrl = (params.linkURL || '').trim();
+    const textToCopy = (params.selectionText || params.linkText || tab.title || '').trim();
+    const targetUrl = linkUrl || tab.url;
+
+    const template: Array<Record<string, unknown>> = [
+      ...(linkUrl
+        ? [
+            { label: 'Open in new tab', click: () => createTab({ url: linkUrl, isIncognito: tab.isIncognito }) },
+            { label: 'Open in New Private Tab', click: () => createTab({ url: linkUrl, isIncognito: true }) },
+            { type: 'separator' },
+            { label: 'Copy Link', click: () => clipboard.writeText(linkUrl) },
+            { label: 'Download link', click: () => wc.downloadURL(linkUrl) }
+          ]
+        : [
+            { label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() },
+            { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: () => wc.navigationHistory.goForward() },
+            { label: 'Reload', click: () => wc.reload() }
+          ]),
+      ...(textToCopy ? [{ label: 'Copy Text', click: () => clipboard.writeText(textToCopy) }] : []),
+      { type: 'separator' },
+      {
+        label: 'Block element...',
+        click: () => {
+          const clickX = Number(params.x || 0);
+          const clickY = Number(params.y || 0);
+          const js = `(() => {
+            const el = document.elementFromPoint(${clickX}, ${clickY});
+            if (!el || el === document.body || el === document.documentElement) return null;
+            el.style.setProperty('display', 'none', 'important');
+            if (el.id) return '#' + CSS.escape(el.id);
+            const cls = (el.className && typeof el.className === 'string')
+              ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).map((c) => '.' + CSS.escape(c)).join('')
+              : '';
+            return el.tagName.toLowerCase() + cls;
+          })()`;
+          void wc.executeJavaScript(js).then((selector: string | null) => {
+            if (!selector || !/^https?:\/\//i.test(targetUrl)) return;
+            const host = new URL(targetUrl).hostname.toLowerCase();
+            if (!config.cosmeticRules.some((r) => r.host === host && r.selector === selector)) {
+              config.cosmeticRules.push({ host, selector });
+              saveConfig(config);
+            }
+          }).catch(() => undefined);
+        }
+      },
+      { label: 'Inspect Element', click: () => wc.inspectElement(Number(params.x || 0), Number(params.y || 0)) }
+    ];
+
+    const menu = Menu.buildFromTemplate(template);
+    menu.popup({ window: mainWindow || undefined });
+  });
+
+  wc.setWindowOpenHandler(({ url }: { url: string }) => {
+    if (url && /^https?:\/\//i.test(url)) {
+      createTab({ url, isIncognito: tab.isIncognito });
+    }
+    return { action: 'deny' };
+  });
+
+  tabViews.set(id, view);
+  if (mainWindow) {
+    mainWindow.contentView.addChildView(view);
+  }
+  tabs.push(tab);
+  activeTabId = id;
+
+  if (targetUrl !== HOME_URL) {
+    void wc.loadURL(targetUrl);
+  }
+
+  broadcastState();
+  return tab;
+}
+
+function selectTab(tabId: string): void {
+  if (!tabs.some((t) => t.id === tabId)) return;
+  if (activeTabId !== tabId && bridgeStatus === 'CONNECTED') {
+    bridgeStatus = 'PAUSED_FOR_HUMAN';
+    humanPause = {
+      reason: 'TAB_SWITCHED',
+      message: 'Tab changed while AI was connected. Click Resume or STOP to protect privacy.'
+    };
+  }
+  activeTabId = tabId;
+  broadcastState();
+}
+
+function closeTab(tabId: string): void {
+  const idx = tabs.findIndex((t) => t.id === tabId);
+  if (idx < 0) return;
+
+  const view = tabViews.get(tabId);
+  if (view && mainWindow) {
+    mainWindow.contentView.removeChildView(view);
+    view.webContents.close();
+  }
+  tabViews.delete(tabId);
+  tabs.splice(idx, 1);
+
+  if (tabs.length === 0) {
+    createTab({ url: HOME_URL, isIncognito: false });
+    return;
+  }
+  if (activeTabId === tabId) {
+    activeTabId = tabs[Math.max(0, idx - 1)].id;
+  }
+  broadcastState();
+}
+
+function navigateActiveTab(input: string): void {
+  const tab = tabs.find((t) => t.id === activeTabId);
+  if (!tab) return;
+  const resolved = resolveUserNavigation(input, config.searchEngineId);
+  tab.url = resolved;
+  if (resolved === HOME_URL) {
+    tab.title = tab.isIncognito ? 'Private Tab' : 'NavAI Start';
+    tab.isLoading = false;
+    broadcastState();
+    return;
+  }
+  tab.isLoading = true;
+  const view = tabViews.get(tab.id);
+  if (view) {
+    void view.webContents.loadURL(resolved);
+  }
+  broadcastState();
+}
+
+function formatBridgeReachabilityError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Bridge offline');
+  const lower = raw.toLowerCase();
+  if (lower.includes('enotfound') || lower.includes('eai_again') || lower.includes('fetch failed')) {
+    return 'Bridge host is not deployed yet. Click "1-Click Deploy Bridge on GitHub" and enter your workers.dev URL.';
+  }
+  return raw;
+}
+
+function closeBridgeSocket(sendRevoke: boolean): void {
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+  const sock = wsClient;
+  wsClient = null;
+  if (sock) {
+    if (sendRevoke && sock.readyState === WebSocket.OPEN) {
+      try {
+        sock.send(JSON.stringify({ type: 'revoke' }));
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      sock.close(1000, sendRevoke ? 'USER_STOP' : 'RECONNECT');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function syncConnectorsFromBridge(origin: string): Promise<void> {
+  const res = await fetch(`${origin}/api/device/connectors/list`, {
+    headers: {
+      'X-Device-Id': config.deviceId,
+      'X-Device-Secret': config.deviceSecret
+    }
+  });
+  if (!res.ok) {
+    throw new Error(`Bridge returned HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as {
+    dailyQuota?: { used?: number; limit?: number };
+    connectors?: Partial<SavedConnector>[];
+  };
+  dailyQuotaUsed = Number(data.dailyQuota?.used || 0);
+  dailyQuotaLimit = Number(data.dailyQuota?.limit || 400);
+  if (Array.isArray(data.connectors)) {
+    const existingById = new Map(config.connectors.map((c) => [c.id, c]));
+    config.connectors = data.connectors
+      .map((item) => {
+        const prev = item.id ? existingById.get(item.id) : undefined;
+        return hydrateConnector(origin, {
+          ...prev,
+          ...item,
+          bearerToken: item.bearerToken || prev?.bearerToken || '',
+          oauthClientSecret: item.oauthClientSecret || prev?.oauthClientSecret || ''
+        });
+      })
+      .filter((item) => item.id && item.status.toUpperCase() === 'ACTIVE');
+    if (config.defaultConnectorId && !config.connectors.some((c) => c.id === config.defaultConnectorId && (c.connectedAt || c.totalCalls > 0))) {
+      config.defaultConnectorId = config.connectors.find((c) => c.connectedAt || c.totalCalls > 0)?.id || '';
+    }
+    saveConfig(config);
+  }
+}
+
+function openBridgeWebSocket(origin: string): void {
+  closeBridgeSocket(false);
+  const wsOrigin = origin.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  const wsUrl = `${wsOrigin}/ws/device?deviceId=${encodeURIComponent(config.deviceId)}&secret=${encodeURIComponent(config.deviceSecret)}`;
+  const sock = new WebSocket(wsUrl);
+  wsClient = sock;
+
+  sock.on('open', () => {
+    bridgeStatus = 'CONNECTED';
+    bridgeReachable = true;
+    liveActionMessage = 'Live PC Browser Bridge ready';
+    broadcastState();
+    heartbeatTimer = setInterval(() => {
+      if (sock.readyState === WebSocket.OPEN) {
+        sock.send('ping');
+      }
+    }, 25_000);
+  });
+
+  sock.on('message', async (rawData: { toString(): string }) => {
+    const text = rawData.toString();
+    if (text === 'pong') return;
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (msg.type === 'bridge_connected' || msg.type === 'session_ready') {
+      bridgeStatus = 'CONNECTED';
+      broadcastState();
+      return;
+    }
+
+    if (msg.type === 'revoked') {
+      closeBridgeSocket(false);
+      bridgeStatus = 'DISCONNECTED';
+      liveActionMessage = 'Bridge session stopped.';
+      broadcastState();
+      return;
+    }
+
+    if (msg.type === 'tool_call') {
+      const callId = String(msg.callId || msg.requestId || '');
+      const toolName = String(msg.name || msg.tool || '');
+      const args = (msg.arguments || msg.args || {}) as Record<string, unknown>;
+      if (!callId || !toolName) return;
+      const result = await executeToolOnActiveTab(toolName, args);
+      if (sock.readyState === WebSocket.OPEN) {
+        sock.send(
+          JSON.stringify({
+            type: 'tool_result',
+            callId,
+            ok: Boolean(result.ok),
+            error: result.ok ? undefined : result.error,
+            result
+          })
+        );
+      }
+      void syncConnectorsFromBridge(origin).then(broadcastState).catch(() => undefined);
+    }
+  });
+
+  sock.on('error', (err: Error) => {
+    closeBridgeSocket(false);
+    bridgeStatus = 'ERROR';
+    bridgeReachable = false;
+    bridgeTestMessage = formatBridgeReachabilityError(err);
+    broadcastState();
+  });
+
+  sock.on('close', () => {
+    if (bridgeStatus === 'CONNECTED') {
+      bridgeStatus = 'DISCONNECTED';
+      broadcastState();
+    }
+  });
+}
+
+async function ensureDomBridgeOnActiveTab(): Promise<{ view: WebContentsView; tab: DesktopTab } | { error: string }> {
+  const tab = tabs.find((t) => t.id === activeTabId);
+  if (!tab) return { error: 'No active browser tab.' };
+  if (tab.isIncognito) return { error: 'Privacy Guard: AI cannot access Incognito tabs.' };
+  if (tab.url !== HOME_URL && isSensitiveUrl(tab.url)) {
+    return { error: 'Privacy Guard: Banking/UPI/Aadhaar domains are blocked for AI.' };
+  }
+  const view = tabViews.get(tab.id);
+  if (!view) return { error: 'Tab renderer unavailable.' };
+  const code = loadDomBridgeScript();
+  if (code) {
+    await view.webContents.executeJavaScript(code);
+  }
+  return { view, tab };
+}
+
+async function pauseForHumanReview(reason: string, message: string, fieldId?: string): Promise<boolean> {
+  bridgeStatus = 'PAUSED_FOR_HUMAN';
+  humanPause = { reason, message, fieldId };
+  broadcastState();
+  const resumed = await new Promise<boolean>((resolve) => {
+    pendingHumanResumeResolve = resolve;
+  });
+  pendingHumanResumeResolve = null;
+  humanPause = null;
+  if (resumed) {
+    bridgeStatus = 'CONNECTED';
+    broadcastState();
+  }
+  return resumed;
+}
+
+async function executeToolOnActiveTab(
+  rawTool: string,
+  args: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const tool =
+    rawTool === 'browser_get_active_tab' || rawTool === 'browser_get_form_snapshot'
+      ? 'browser_get_screen_state'
+      : rawTool === 'browser_fill_fields'
+        ? 'browser_fill_page_batch'
+        : rawTool === 'browser_wait_for_human_step'
+          ? 'browser_request_human_permission'
+          : rawTool;
+
+  if (tool === 'browser_request_human_permission') {
+    const reason = String(args.reason || 'USER_REVIEW');
+    const message = String(args.message || 'Please complete this manual step and click Resume.');
+    const resumed = await pauseForHumanReview(reason, message, args.fieldId ? String(args.fieldId) : undefined);
+    if (!resumed) return { ok: false, error: 'Stopped by user during manual verification.' };
+    return { ok: true, resumed: true };
+  }
+
+  if (tool === 'browser_open_url') {
+    const url = String(args.url || '').trim();
+    if (!/^https:\/\//i.test(url)) {
+      return { ok: false, error: 'Only HTTPS URLs are allowed for AI navigation.' };
+    }
+    if (isSensitiveUrl(url)) {
+      return { ok: false, error: 'Privacy Guard blocked navigation to sensitive domain.' };
+    }
+    navigateActiveTab(url);
+    return { ok: true, url };
+  }
+
+  if (tool === 'browser_navigate_controls') {
+    const action = String(args.action || '').toLowerCase();
+    const view = tabViews.get(activeTabId);
+    if (action === 'list_tabs') {
+      return {
+        ok: true,
+        activeTabId,
+        tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.isIncognito ? '[private]' : t.url, isIncognito: t.isIncognito }))
+      };
+    }
+    if (action === 'new_tab') {
+      const targetUrl = typeof args.url === 'string' && /^https:\/\//i.test(args.url) ? args.url : HOME_URL;
+      const created = createTab({ url: targetUrl, isIncognito: false });
+      return { ok: true, tabId: created.id, url: created.url };
+    }
+    if (action === 'switch_tab' && typeof args.tabId === 'string') {
+      const target = tabs.find((t) => t.id === args.tabId && !t.isIncognito);
+      if (!target) return { ok: false, error: 'Target non-incognito tab not found.' };
+      activeTabId = target.id;
+      broadcastState();
+      return { ok: true, activeTabId };
+    }
+    if (!view) return { ok: false, error: 'No active tab.' };
+    if (action === 'back' && view.webContents.navigationHistory.canGoBack()) {
+      view.webContents.navigationHistory.goBack();
+    } else if (action === 'forward' && view.webContents.navigationHistory.canGoForward()) {
+      view.webContents.navigationHistory.goForward();
+    } else if (action === 'reload') {
+      view.webContents.reload();
+    }
+    return { ok: true, action };
+  }
+
+  if (tool === 'browser_wait_for_page_load') {
+    await new Promise((r) => setTimeout(r, Math.min(5000, Math.max(500, Number(args.timeoutMs || 1200)))));
+    return executeToolOnActiveTab('browser_get_screen_state', {});
+  }
+
+  const ready = await ensureDomBridgeOnActiveTab();
+  if ('error' in ready) {
+    return { ok: false, error: ready.error };
+  }
+  const { view } = ready;
+
+  const execDomExpr = async (expr: string): Promise<Record<string, unknown>> => {
+    const rawResult = await view.webContents.executeJavaScript(expr);
+    if (typeof rawResult === 'string') {
+      return JSON.parse(rawResult) as Record<string, unknown>;
+    }
+    return (rawResult as Record<string, unknown>) || { ok: false, error: 'Empty bridge response' };
+  };
+
+  if (tool === 'browser_get_screen_state') {
+    liveActionMessage = 'Reading current webpage structure...';
+    broadcastState();
+    return execDomExpr('window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.getScreenState()');
+  }
+
+  if (tool === 'browser_fill_page_batch') {
+    liveActionMessage = 'Filling webpage fields...';
+    broadcastState();
+    const fields = Array.isArray(args.fields) ? args.fields : [];
+    const res = await execDomExpr(
+      `window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.fillPageBatch(${JSON.stringify(fields)}, { highlight: true })`
+    );
+    if (res.requiresHumanPause) {
+      const resumed = await pauseForHumanReview(
+        String(res.pauseReason || 'MANUAL_FILE_UPLOAD'),
+        String(res.message || 'Please complete this manual step and click Resume AI.'),
+        res.fieldId ? String(res.fieldId) : undefined
+      );
+      return { ...res, resumedByHuman: resumed };
+    }
+    return res;
+  }
+
+  if (tool === 'browser_select_dropdown') {
+    liveActionMessage = 'Selecting dropdown option...';
+    broadcastState();
+    const fieldId = String(args.fieldId || args.id || '');
+    const optionValue = String(args.value || args.option || '');
+    return execDomExpr(
+      `window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.selectDropdown(${JSON.stringify(fieldId)}, ${JSON.stringify(optionValue)})`
+    );
+  }
+
+  if (tool === 'browser_click_element') {
+    liveActionMessage = `Clicking ${String(args.label || args.elementId || args.id || 'element')}...`;
+    broadcastState();
+    const elemId = String(args.elementId || args.id || '');
+    const res = await execDomExpr(
+      `window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.clickElement(${JSON.stringify(elemId)})`
+    );
+    if (res.requiresHumanPause) {
+      const resumed = await pauseForHumanReview(
+        String(res.pauseReason || 'FINAL_SUBMIT_CONFIRMATION'),
+        String(res.message || 'Please review all details and click Final Submit manually.'),
+        elemId
+      );
+      return { ...res, resumedByHuman: resumed };
+    }
+    return res;
+  }
+
+  if (tool === 'browser_execute_page_workflow') {
+    liveActionMessage = 'Executing page workflow...';
+    broadcastState();
+    const actions = Array.isArray(args.actions) ? args.actions : [];
+    const res = await execDomExpr(
+      `window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.executePageWorkflow(${JSON.stringify(actions)})`
+    );
+    if (res.requiresHumanPause) {
+      const resumed = await pauseForHumanReview(
+        String(res.pauseReason || 'USER_REVIEW'),
+        String(res.message || 'Manual Human Step required. Complete it and click Resume AI.'),
+        res.fieldId ? String(res.fieldId) : undefined
+      );
+      return { ...res, resumedByHuman: resumed };
+    }
+    return res;
+  }
+
+  if (tool === 'browser_scroll_and_read') {
+    liveActionMessage = 'Scrolling webpage...';
+    broadcastState();
+    const direction = String(args.direction || 'down');
+    const amount = Number(args.amount || 650);
+    return execDomExpr(
+      `window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.scrollAndRead(${JSON.stringify(direction)}, ${JSON.stringify(amount)})`
+    );
+  }
+
+  return { ok: false, error: `Unknown tool: ${rawTool}` };
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1380,
+    height: 860,
+    minWidth: 900,
+    minHeight: 620,
+    title: 'NavAI Browser — Desktop Edition v1.3.0',
+    backgroundColor: '#f3fafd',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  const rendererHtml = path.join(__dirname, 'renderer', 'index.html');
+  void mainWindow.loadFile(rendererHtml);
+
+  mainWindow.on('resize', syncViewBounds);
+  mainWindow.on('closed', () => {
+    closeBridgeSocket(true);
+    mainWindow = null;
+  });
+
+  // Attach Offline AdBlock to default & persist:navai-main sessions
+  attachAdBlockToSession(session.defaultSession);
+  if (session.fromPartition) {
+    attachAdBlockToSession(session.fromPartition('persist:navai-main'));
+  }
+
+  // Live download tracking + native OS completion notification
+  const attachDownloadHandler = (targetSession: any) => {
+    if (!targetSession?.on) return;
+    targetSession.on('will-download', (_event: unknown, item: any) => {
+      const dlId = 'dl_' + crypto.randomBytes(4).toString('hex');
+      const record: DownloadRecord = {
+        id: dlId,
+        fileName: String(item.getFilename?.() || 'download'),
+        sourceUrl: String(item.getURL?.() || ''),
+        savePath: String(item.getSavePath?.() || ''),
+        receivedBytes: 0,
+        totalBytes: Number(item.getTotalBytes?.() || 0),
+        status: 'Downloading',
+        createdAt: Date.now()
+      };
+      config.downloads = [record, ...config.downloads.slice(0, 49)];
+      saveConfig(config);
+      broadcastState();
+
+      item.on('updated', () => {
+        record.receivedBytes = Number(item.getReceivedBytes?.() || 0);
+        record.totalBytes = Number(item.getTotalBytes?.() || 0);
+        record.savePath = String(item.getSavePath?.() || record.savePath);
+        broadcastState();
+      });
+
+      item.on('done', (_e: unknown, state: string) => {
+        record.savePath = String(item.getSavePath?.() || record.savePath);
+        record.status = state === 'completed' ? 'Completed' : 'Failed';
+        saveConfig(config);
+        broadcastState();
+
+        if (state === 'completed' && Notification.isSupported()) {
+          const notif = new Notification({
+            title: 'NavAI Download Complete',
+            body: `${record.fileName} saved to Downloads`
+          });
+          notif.on('click', () => {
+            if (record.savePath) shell.showItemInFolder(record.savePath);
+          });
+          notif.show();
+        }
+      });
+    });
+  };
+  attachDownloadHandler(session.defaultSession);
+  if (session.fromPartition) {
+    attachDownloadHandler(session.fromPartition('persist:navai-main'));
+  }
+
+  createTab({ url: HOME_URL, isIncognito: false });
+}
+
+app.whenReady().then(() => {
+  config = loadConfig();
+  createWindow();
+
+  ipcMain.handle('navai:get-state', () => serializeState());
+  ipcMain.handle('navai:new-tab', (_e: unknown, opts: { url?: string; isIncognito?: boolean }) => createTab(opts || {}));
+  ipcMain.handle('navai:select-tab', (_e: unknown, tabId: string) => selectTab(tabId));
+  ipcMain.handle('navai:close-tab', (_e: unknown, tabId: string) => closeTab(tabId));
+  ipcMain.handle('navai:navigate', (_e: unknown, input: string) => navigateActiveTab(input));
+  ipcMain.handle('navai:go-back', () => {
+    const view = tabViews.get(activeTabId);
+    if (view?.webContents.navigationHistory.canGoBack()) {
+      view.webContents.navigationHistory.goBack();
+    } else {
+      navigateActiveTab(HOME_URL);
+    }
+  });
+  ipcMain.handle('navai:go-forward', () => {
+    const view = tabViews.get(activeTabId);
+    if (view?.webContents.navigationHistory.canGoForward()) {
+      view.webContents.navigationHistory.goForward();
+    }
+  });
+  ipcMain.handle('navai:reload', () => {
+    const view = tabViews.get(activeTabId);
+    if (view) view.webContents.reload();
+  });
+  ipcMain.handle('navai:go-home', () => navigateActiveTab(HOME_URL));
+  ipcMain.handle('navai:set-search-engine', (_e: unknown, engineId: string) => {
+    if (SEARCH_ENGINES[engineId]) {
+      config.searchEngineId = engineId;
+      saveConfig(config);
+      broadcastState();
+    }
+  });
+  ipcMain.handle('navai:set-overlay-mode', (_e: unknown, overlay: boolean) => {
+    isOverlayOpen = Boolean(overlay);
+    syncViewBounds();
+  });
+
+  // Bookmarks, History, Downloads, AdBlock, Find-in-Page
+  ipcMain.handle('navai:toggle-bookmark', () => {
+    const tab = tabs.find((t) => t.id === activeTabId);
+    if (!tab || tab.url === HOME_URL) return { bookmarked: false };
+    const exists = config.bookmarks.find((b) => b.url === tab.url);
+    if (exists) {
+      config.bookmarks = config.bookmarks.filter((b) => b.id !== exists.id);
+      saveConfig(config);
+      broadcastState();
+      return { bookmarked: false };
+    }
+    config.bookmarks = [
+      { id: 'bm_' + crypto.randomBytes(4).toString('hex'), title: tab.title || tab.url, url: tab.url, createdAt: Date.now() },
+      ...config.bookmarks
+    ];
+    saveConfig(config);
+    broadcastState();
+    return { bookmarked: true };
+  });
+
+  ipcMain.handle('navai:delete-bookmark', (_e: unknown, id: string) => {
+    config.bookmarks = config.bookmarks.filter((b) => b.id !== id);
+    saveConfig(config);
+    broadcastState();
+  });
+
+  ipcMain.handle('navai:clear-history', () => {
+    config.history = [];
+    saveConfig(config);
+    broadcastState();
+  });
+
+  ipcMain.handle('navai:open-download', (_e: unknown, savePath: string) => {
+    if (savePath && fs.existsSync(savePath)) {
+      shell.showItemInFolder(savePath);
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('navai:toggle-adblock', () => {
+    config.adBlockEnabled = !config.adBlockEnabled;
+    saveConfig(config);
+    broadcastState();
+    return config.adBlockEnabled;
+  });
+
+  ipcMain.handle('navai:find-in-page', (_e: unknown, payload: { visible: boolean; query?: string; forward?: boolean }) => {
+    findBarVisible = Boolean(payload.visible);
+    syncViewBounds();
+    const view = tabViews.get(activeTabId);
+    if (!view) return;
+    const q = (payload.query || '').trim();
+    if (!findBarVisible || !q) {
+      view.webContents.stopFindInPage('clearSelection');
+    } else {
+      view.webContents.findInPage(q, { forward: payload.forward !== false });
+    }
+  });
+
+  // Bridge & Connectors
+  ipcMain.handle('navai:test-connect-bridge', async (_e: unknown, customUrl?: string) => {
+    const origin = normalizeBridgeHttpUrl(customUrl);
+    if (!isHostAllowedForBridge(origin)) {
+      bridgeStatus = 'ERROR';
+      bridgeReachable = false;
+      bridgeTestMessage = 'Only HTTPS URLs (or localhost for testing) are allowed.';
+      broadcastState();
+      return { ok: false, message: bridgeTestMessage };
+    }
+    config.bridgeUrl = origin;
+    saveConfig(config);
+    bridgeStatus = 'CONNECTING';
+    bridgeTestMessage = 'Testing live Cloudflare Bridge reachability...';
+    broadcastState();
+
+    try {
+      const pingRes = await fetch(`${origin}/api/device/ping`, {
+        headers: {
+          'X-Device-Id': config.deviceId,
+          'X-Device-Secret': config.deviceSecret
+        }
+      });
+      if (!pingRes.ok) {
+        throw new Error(`Bridge returned HTTP ${pingRes.status}`);
+      }
+      await syncConnectorsFromBridge(origin);
+      openBridgeWebSocket(origin);
+      bridgeReachable = true;
+      bridgeTestMessage = `Connected to Cloudflare Bridge (${origin})`;
+      broadcastState();
+      return { ok: true, message: bridgeTestMessage };
+    } catch (err) {
+      bridgeStatus = 'DISCONNECTED';
+      bridgeReachable = false;
+      bridgeTestMessage = formatBridgeReachabilityError(err);
+      broadcastState();
+      return { ok: false, message: bridgeTestMessage };
+    }
+  });
+
+  ipcMain.handle('navai:generate-connector', async (_e: unknown, payload: { label: string; modelHint: string }) => {
+    const origin = normalizeBridgeHttpUrl(config.bridgeUrl);
+    try {
+      const res = await fetch(`${origin}/api/device/connectors/create`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Id': config.deviceId,
+          'X-Device-Secret': config.deviceSecret
+        },
+        body: JSON.stringify({
+          label: payload.label || 'Universal AI',
+          modelHint: payload.modelHint || 'Universal AI'
+        })
+      });
+      if (!res.ok) {
+        throw new Error(`Bridge returned HTTP ${res.status}`);
+      }
+      const raw = (await res.json()) as Partial<SavedConnector>;
+      const hydrated = hydrateConnector(origin, raw);
+      config.connectors = [hydrated, ...config.connectors.filter((c) => c.id !== hydrated.id)];
+      saveConfig(config);
+      broadcastState();
+      return { ok: true, connector: hydrated };
+    } catch (err) {
+      return { ok: false, error: formatBridgeReachabilityError(err) };
+    }
+  });
+
+  ipcMain.handle('navai:rotate-connector', async (_e: unknown, connectorId: string) => {
+    const origin = normalizeBridgeHttpUrl(config.bridgeUrl);
+    try {
+      const res = await fetch(`${origin}/api/device/connectors/${encodeURIComponent(connectorId)}/rotate`, {
+        method: 'POST',
+        headers: {
+          'X-Device-Id': config.deviceId,
+          'X-Device-Secret': config.deviceSecret
+        }
+      });
+      if (!res.ok) throw new Error(`Bridge returned HTTP ${res.status}`);
+      const data = (await res.json()) as { bearerToken: string; tokenPrefix: string; mcpUrlWithKey: string };
+      config.connectors = config.connectors.map((c) =>
+        c.id === connectorId
+          ? { ...c, bearerToken: data.bearerToken, tokenPrefix: data.tokenPrefix, mcpUrlWithKey: data.mcpUrlWithKey }
+          : c
+      );
+      saveConfig(config);
+      broadcastState();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: formatBridgeReachabilityError(err) };
+    }
+  });
+
+  ipcMain.handle('navai:rename-connector', async (_e: unknown, payload: { connectorId: string; label: string }) => {
+    const clean = String(payload.label || '').trim().slice(0, 60);
+    if (!clean) return { ok: false, error: 'Label required' };
+    const origin = normalizeBridgeHttpUrl(config.bridgeUrl);
+    try {
+      await fetch(`${origin}/api/device/connectors/${encodeURIComponent(payload.connectorId)}/rename`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Id': config.deviceId,
+          'X-Device-Secret': config.deviceSecret
+        },
+        body: JSON.stringify({ label: clean })
+      });
+    } catch {
+      // keep local rename even if bridge offline
+    }
+    config.connectors = config.connectors.map((c) => (c.id === payload.connectorId ? { ...c, label: clean } : c));
+    saveConfig(config);
+    broadcastState();
+    return { ok: true };
+  });
+
+  ipcMain.handle('navai:select-default-connector', (_e: unknown, connectorId: string) => {
+    config.defaultConnectorId = connectorId;
+    saveConfig(config);
+    broadcastState();
+  });
+
+  ipcMain.handle('navai:terminate-connector', async (_e: unknown, connectorId: string) => {
+    const origin = normalizeBridgeHttpUrl(config.bridgeUrl);
+    try {
+      await fetch(`${origin}/api/device/connectors/${encodeURIComponent(connectorId)}`, {
+        method: 'DELETE',
+        headers: {
+          'X-Device-Id': config.deviceId,
+          'X-Device-Secret': config.deviceSecret
+        }
+      });
+    } catch {
+      // Remove locally even if offline so terminated connector stays gone
+    }
+    config.connectors = config.connectors.filter((c) => c.id !== connectorId);
+    if (config.defaultConnectorId === connectorId) {
+      config.defaultConnectorId = config.connectors.find((c) => c.connectedAt || c.totalCalls > 0)?.id || '';
+    }
+    saveConfig(config);
+    broadcastState();
+    return { ok: true };
+  });
+
+  ipcMain.handle('navai:add-custom-api', (_e: unknown, payload: Record<string, unknown>) => {
+    const name = String(payload.name || '').trim();
+    const rawHost = String(payload.apiHost || '').trim();
+    const rawToken = String(payload.token || '').trim();
+    if (!name) return { ok: false, error: 'Name is required.' };
+    if (!rawToken) return { ok: false, error: 'Token is required.' };
+    const hostCheck = normalizeAndValidateHttpsHost(rawHost);
+    if (!hostCheck.ok) return { ok: false, error: hostCheck.error };
+
+    const authMethod = (payload.authMethod as CustomApiRecord['authMethod']) || 'Bearer Token';
+    const profile: CustomApiRecord = {
+      id: 'api_' + crypto.randomBytes(4).toString('hex'),
+      name,
+      description: String(payload.description || '').trim(),
+      apiHost: hostCheck.host,
+      authMethod,
+      headerName: String(payload.headerName || 'Authorization').trim() || 'Authorization',
+      obfuscatedToken: obfuscateToken(rawToken, config.deviceSecret),
+      tokenPreview: maskTokenPreview(rawToken),
+      useInMyChats: payload.useInMyChats !== false,
+      createdAt: Date.now()
+    };
+    config.customApis = [profile, ...config.customApis];
+    saveConfig(config);
+    broadcastState();
+    return { ok: true };
+  });
+
+  ipcMain.handle('navai:toggle-custom-api-chats', (_e: unknown, payload: { apiId: string; enabled: boolean }) => {
+    config.customApis = config.customApis.map((a) =>
+      a.id === payload.apiId ? { ...a, useInMyChats: Boolean(payload.enabled) } : a
+    );
+    saveConfig(config);
+    broadcastState();
+  });
+
+  ipcMain.handle('navai:test-custom-api', async (_e: unknown, apiId: string) => {
+    const api = config.customApis.find((a) => a.id === apiId);
+    if (!api) return { ok: false, message: 'Custom API not found.' };
+    try {
+      const rawToken = deobfuscateToken(api.obfuscatedToken, config.deviceSecret);
+      const cleanHost = api.apiHost.replace(/^\*\./, '');
+      const headers: Record<string, string> = {};
+      if (rawToken) {
+        if (api.authMethod === 'Bearer Token') headers.Authorization = `Bearer ${rawToken}`;
+        else if (api.authMethod === 'Basic Authentication Header') {
+          headers.Authorization = rawToken.toLowerCase().startsWith('basic ') ? rawToken : `Basic ${rawToken}`;
+        } else {
+          headers[api.headerName || 'X-API-Key'] = rawToken;
+        }
+      }
+      const start = Date.now();
+      const resp = await fetch(`https://${cleanHost}/`, { method: 'HEAD', headers });
+      const ms = Math.max(1, Date.now() - start);
+      return { ok: true, message: `${api.name}: HTTPS reachable (HTTP ${resp.status} · ${ms}ms)` };
+    } catch (err) {
+      return { ok: false, message: `${api.name}: ${err instanceof Error ? err.message : 'Host unreachable'}` };
+    }
+  });
+
+  ipcMain.handle('navai:delete-custom-api', (_e: unknown, apiId: string) => {
+    config.customApis = config.customApis.filter((a) => a.id !== apiId);
+    saveConfig(config);
+    broadcastState();
+  });
+
+  ipcMain.handle('navai:copy-zero-mcp-prompt', async () => {
+    const res = await executeToolOnActiveTab('browser_get_screen_state', {});
+    if (!res.ok) return { ok: false, error: String(res.error || 'Open a webpage first.') };
+    const prompt = [
+      'You are helping fill a webpage form in NavAI Browser (Zero-PII Free Copy-Paste Mode).',
+      'Return ONLY a JSON array of actions: [{"type":"fill","id":"n_1","value":"..."},{"type":"select","id":"n_2","option":"..."}].',
+      'NEVER automate passwords, OTP, CAPTCHA, file uploads, payments, or final submit.',
+      '',
+      'PAGE SNAPSHOT:',
+      JSON.stringify(res, null, 2)
+    ].join('\n');
+    clipboard.writeText(prompt);
+    return { ok: true, message: 'Form Prompt copied! Paste into Sarvam AI, ChatGPT, Claude, or Grok.' };
+  });
+
+  ipcMain.handle('navai:run-zero-mcp-json', async (_e: unknown, rawJson: string) => {
+    try {
+      const cleaned = rawJson.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+      const parsed = JSON.parse(cleaned);
+      const actions = Array.isArray(parsed) ? parsed : Array.isArray(parsed.actions) ? parsed.actions : null;
+      if (!actions) return { ok: false, error: 'Paste a valid JSON array of actions.' };
+      const res = await executeToolOnActiveTab('browser_execute_page_workflow', { actions });
+      return { ok: Boolean(res.ok), message: res.ok ? 'AI action plan executed!' : String(res.error || 'Execution paused') };
+    } catch {
+      return { ok: false, error: 'Invalid JSON format from AI.' };
+    }
+  });
+
+  ipcMain.handle('navai:emergency-stop', () => {
+    if (pendingHumanResumeResolve) {
+      pendingHumanResumeResolve(false);
+    }
+    closeBridgeSocket(true);
+    bridgeStatus = 'DISCONNECTED';
+    humanPause = null;
+    liveActionMessage = 'Emergency STOP triggered. Live socket closed.';
+    broadcastState();
+  });
+
+  ipcMain.handle('navai:resume-human-step', () => {
+    if (pendingHumanResumeResolve) {
+      pendingHumanResumeResolve(true);
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

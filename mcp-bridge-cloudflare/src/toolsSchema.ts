@@ -13,11 +13,11 @@ export interface McpToolDefinition {
 }
 
 export const ASSISTANT_GUIDANCE = [
-  '1. First inspect the current page with browser_get_screen_state. Never guess field IDs.',
-  '2. Use browser_fill_page_batch or browser_execute_page_workflow to fill all safe fields on the current page in ONE call to save quota and speed up execution.',
-  '3. If the form has multiple pages, click Next/Continue via browser_click_element (or browser_execute_page_workflow) and automatically continue filling Page 2, Page 3, etc. until all pages are complete.',
-  '4. NEVER attempt to fill CAPTCHA, OTP, password, payment, or file/photo uploads — always call browser_request_human_permission so the human completes that step manually and clicks Resume.',
-  '5. Before Final Submit, ALWAYS pause via browser_request_human_permission(reason="FINAL_SUBMIT_CONFIRMATION") so the human can review every filled detail and approve submission.',
+  '1. First inspect ANY webpage with browser_get_screen_state (works on search results, articles, portals, docs, and forms). Never guess element IDs.',
+  '2. Use browser_click_element, browser_scroll_and_read, and browser_open_url to browse sites, click navigation links, read content, and operate controls — each action draws a live Cyan AI pointer arrow & HUD on the user screen.',
+  '3. Use browser_fill_page_batch or browser_execute_page_workflow on forms/search bars to fill safe inputs cleanly in ONE call and save quota.',
+  '4. NEVER attempt to fill CAPTCHA, OTP, password, payment, or file/photo uploads — always call browser_request_human_permission so the human completes that step manually.',
+  '5. Before Final Submit or irreversible checkout/locking actions, ALWAYS pause via browser_request_human_permission(reason="FINAL_SUBMIT_CONFIRMATION").',
 ].join(' ');
 
 export const UNIFIED_BROWSER_TOOLS: McpToolDefinition[] = [
@@ -25,12 +25,12 @@ export const UNIFIED_BROWSER_TOOLS: McpToolDefinition[] = [
     name: 'browser_get_screen_state',
     restSlug: 'get_screen_state',
     description:
-      'THE EYES OF THE AI. Returns active tab URL, title, loading state, detected step/heading, visible alerts/validation errors, readable page text, AND all visible interactive inputs, dropdowns (with options), radios, checkboxes, manualOnly file/CAPTCHA/OTP fields, and clickable buttons/links (including same-origin iframes).',
+      'THE EYES OF THE AI across ANY webpage (articles, search engines, web apps, portals, forms). Returns active tab URL, title, loading state, headings, visible alerts, readable page text, AND all visible interactive inputs, search boxes, dropdowns (with options), radios, checkboxes, manualOnly file/CAPTCHA/OTP fields, and clickable buttons/navigation links (including same-origin iframes).',
     inputSchema: {
       type: 'object',
       properties: {
         includeButtons: { type: 'boolean', description: 'Include clickable buttons/links (default true).' },
-        maxTextChars: { type: 'number', description: 'Max readable page text chars (default 1800).' },
+        maxTextChars: { type: 'number', description: 'Max readable page text chars (default 2200).' },
       },
     },
   },
@@ -38,7 +38,7 @@ export const UNIFIED_BROWSER_TOOLS: McpToolDefinition[] = [
     name: 'browser_open_url',
     restSlug: 'open_url',
     description:
-      'Opens a URL in the active tab, waits for the page to load, and automatically returns the fresh screen_state so no extra call is needed. Blacklisted banking/UPI domains are blocked.',
+      'Opens any normal http(s) URL in the active tab, waits for the page to load, shows live HUD feedback, and returns the fresh screen_state. Blacklisted banking/UPI/Incognito tabs are blocked for safety.',
     inputSchema: {
       type: 'object',
       required: ['url'],

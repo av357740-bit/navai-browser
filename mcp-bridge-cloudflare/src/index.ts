@@ -104,10 +104,10 @@ export default {
     }
 
     // Health check
-    if (path === '/' || path === '/health') {
+    if (path === '/' || path === '/health' || path === '/api/health') {
       return json(request, {
         service: 'NavAI Browser Live Automation Bridge',
-        version: '1.2.0',
+        version: '1.3.0',
         status: 'ok',
         firebase: 'none (0% Firebase)',
         privacy: 'zero-pii-sqlite-hibernation',
@@ -116,6 +116,7 @@ export default {
           sarvamRest: `${url.origin}/api/v1/browser/{tool}`,
           openApi: `${url.origin}/openapi.json`,
           oauthDiscovery: `${url.origin}/.well-known/oauth-authorization-server`,
+          ping: `${url.origin}/api/device/ping`,
         },
         architectedBy: 'Pravej Ahmad',
       });
