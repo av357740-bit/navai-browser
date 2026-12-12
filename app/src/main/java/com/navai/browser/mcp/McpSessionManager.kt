@@ -2,6 +2,7 @@ package com.navai.browser.mcp
 
 import android.content.Context
 import android.webkit.WebView
+import com.navai.browser.core.BrandConfig
 import com.navai.browser.core.BrowserSettings
 import com.navai.browser.core.UrlUtils
 import com.navai.browser.engine.BrowserTab
@@ -1066,7 +1067,7 @@ class McpSessionManager(
                             }
                             normalized
                         } else {
-                            UrlUtils.HOME_URL
+                            BrandConfig.HOME_URI
                         }
                         val created = withContext(Dispatchers.Main) { tabManager.createNewTab(url = safeUrl, isIncognito = false) }
                         JSONObject().put("ok", true).put("tabId", created.id).put("url", created.url)
