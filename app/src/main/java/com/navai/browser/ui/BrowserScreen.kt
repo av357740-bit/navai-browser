@@ -1439,8 +1439,9 @@ fun BrowserScreen(
                 HorizontalDivider()
                 val previewWebView = remember(previewUrl) {
                     WebView(context).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
+                        val previewSettings = this.settings
+                        previewSettings.javaScriptEnabled = true
+                        previewSettings.domStorageEnabled = true
                         webViewClient = WebViewClient()
                         loadUrl(previewUrl)
                     }
