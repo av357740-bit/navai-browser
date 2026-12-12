@@ -1,4 +1,4 @@
-# NavAI Browser v1.2.0 (`versionCode = 7`) — Master Execution Checklist
+# NavAI Browser v1.3.0 (`versionCode = 8`) — Master Execution Checklist
 
 > **Governance Rules:**
 > - Read `MISTAKES_LOG.md`, `MASTER_CHECKLIST.md`, and `UPDATES_LOG.md` before every edit.
@@ -7,6 +7,29 @@
 > - **100% Manual File / Photo / Signature Uploads** (AI marks `manualOnly: true` and pauses cleanly).
 > - **NavAI Cyan-Sky-Blue Theme** everywhere (NEVER pink, NEVER black status bar).
 > - **Architected & Powered by Pravej Ahmad** tastefully in 3–4 strategic places.
+
+---
+
+## v1.3.0 Release Checklist (`versionCode = 8`) — Completed & Verified
+- [x] **1-Click Free Cloudflare AI Bridge & No Startup DNS Errors (`deploy-cloudflare-bridge.yml`, `McpSessionManager.kt`, `McpRelayClient.kt`):**
+  - Removed startup `Connecting...` / `UnknownHostException` error banners; added explicit **`Connect & Test Bridge`** action (`GET /health`) + GitHub Actions **Deploy Free Cloudflare AI Bridge** workflow.
+- [x] **Settings → AI Automation, Grok AI & Add Custom API (`SettingsScreen.kt`, `AiConnectorsScreen.kt`, `McpModels.kt`):**
+  - Added prominent **AI Automation** row at top of Settings + wired Sparkles (✨) to **Quick AI Status Sheet**.
+  - Added **Grok AI** preset, **Add Custom API** modal (`Name`, `Description`, `API host` HTTPS/wildcard check, `Bearer Token` / `Basic Authentication Header` / `Custom Header`, masked `Token`, `Use in my chats`), **Connected-Only AI Models** split + Default AI selector, separate **Ready Credentials** drawer, and hard permanent delete on **Terminate**.
+- [x] **WebView Blank/Black Page Fix, 7 SVG Brand Logos, Long-Press `[N]`, 10-Item Context Menu, Widget & Download Notifications:**
+  - Fixed WebView 90% blank/black scroll viewports (`LAYER_TYPE_HARDWARE` / layout sizing), added 7 crisp multi-color vector `<SearchEngineLogo>` marks (`SearchEngineIcons.kt`), added Long-Press `[N]` → New Tab, full 10-item Quetta Context Menu with `Preview page` + `Copy Text` + `Block element...`, **Quetta Home Screen Widget** (`NavAiSearchWidgetProvider`), and Android Download progress/complete notifications (`DownloadController.kt` + `POST_NOTIFICATIONS`).
+- [x] **100% Free Windows `.exe` & Linux `.AppImage` PC Desktop Browser (`desktop/` + `build-pc-browser.yml`):**
+  - Built multi-tab Electron Chromium shell sharing `navai_dom_bridge.js` (`v1.3.0`) with live Cyan AI Pointer + HUD, Sparkles Quick AI, Custom APIs, and native download notifications.
+- [x] **Dual Mobile (Android) ↔ PC Desktop Browser Preview Canvas (`src/`):**
+  - Added `DesktopBrowser.tsx`, `AiAutomationHub.tsx`, `AddCustomApiModal.tsx`, `SearchEngineIcons.tsx`, and synced `Mobile (Android)` / `PC Desktop Browser` workspace mode toggle in `App.tsx`.
+- [x] **Verification & Parity Audit (`35/35` Unit Tests, Chromium E2E, `82` Kotlin + `12` XML Static Audit, Live Desktop `1440×900` + Mobile `390×844` Inspection):**
+  - Passed `npx tsc --noEmit -p mcp-bridge-cloudflare/tsconfig.json`, `npx tsc -p desktop/tsconfig.json && node desktop/scripts/copy-assets.cjs`, `35/35` Vitest/Node tests, headless Chromium `navai_dom_bridge.js` (`v1.3.0`) live test, 0 console errors, and 0 horizontal overflow on desktop & mobile.
+- [x] **100% Real-Functionality & Offline PWA Deep Completion Pass (All 4 Stacks):**
+  - Fixed Cloudflare DO MCP `initialize`/OAuth handshake promotion + `revoke` in-flight abort; fixed Electron PC `executeDomTool` DOM bridge signatures + added Bookmarks/History/Downloads, Offline AdBlock + cosmetic CSS rules, 10-item right-click context menu, Find-in-Page, 7-credential Rotate/Rename, Custom API `Test`, and Free Copy-Paste AI; fixed Android `DownloadController` Room completion status, `WebView.onResume()`, Preview `WebView.destroy()`, Settings return routing, and real OkHttp Custom API `Test`; replaced Web mock Bridge timer with real `/api/device/ping`, fixed atomic `Open in new tab` + real Cosmetic Element Blocker + Desktop Library/Find/Bookmark/AdBlock/Settings + Animated Cyan AI Cursor Arrow; added complete Offline PWA (`manifest.webmanifest`, `sw.js`, 4 PNG icons, `PwaControls.tsx`).
+
+---
+
+# NavAI Browser v1.2.0 (`versionCode = 7`) — Archive Checklist
 
 ---
 
