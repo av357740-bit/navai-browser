@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="navaiBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B132B" />
+      <stop offset="55%" stop-color="#0F2A4A" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+    <linearGradient id="navaiGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#00D4FF" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#navaiBg)" />
+  <circle cx="256" cy="256" r="168" fill="none" stroke="url(#navaiGlow)" stroke-width="18" stroke-opacity="0.35" />
+  <path d="M164 364V148h46l98 134V148h40v216h-44l-100-136v136h-40z" fill="#FFFFFF" />
+  <path d="M366 112l11 26 26 11-26 11-11 26-11-26-26-11 26-11z" fill="#00D4FF" />
+</svg>

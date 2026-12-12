@@ -14,13 +14,15 @@ test('navai_dom_bridge.js v1.2.0 parses cleanly and enforces multi-page & safety
   // Verify valid JavaScript syntax via Function constructor
   assert.doesNotThrow(() => new Function(source), 'navai_dom_bridge.js must have valid JS syntax');
 
-  // Verify v1.2.0 unified methods & safety patterns are present
-  assert.match(source, /version:\s*'1\.2\.0'/);
+  // Verify v1.3.0 unified methods, general webpage support & visual HUD patterns are present
+  assert.match(source, /version:\s*'1\.3\.0'/);
   assert.match(source, /getScreenState/);
   assert.match(source, /fillPageBatch/);
   assert.match(source, /selectDropdown/);
   assert.match(source, /executePageWorkflow/);
   assert.match(source, /scrollAndRead/);
+  assert.match(source, /showVisualHud/);
+  assert.match(source, /isNavigationLink/);
   assert.match(source, /MANUAL_FILE_UPLOAD/);
   assert.match(source, /FINAL_SUBMIT_CONFIRMATION/);
   assert.match(source, /SAFE_NEXT_REGEX/);

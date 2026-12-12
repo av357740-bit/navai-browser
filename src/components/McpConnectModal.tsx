@@ -227,6 +227,7 @@ export const RtpsInteractiveForm: React.FC<RtpsInteractiveFormProps> = ({
 
         {/* Manual File Upload (AI NEVER automates) */}
         <div
+          id="rtps-photoUpload"
           className={`p-2.5 rounded-lg border transition-all ${
             humanPauseFieldId === 'photoUpload'
               ? 'ring-2 ring-emerald-500 border-emerald-500 bg-emerald-500/10'

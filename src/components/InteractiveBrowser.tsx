@@ -100,6 +100,15 @@ import {
   PhotoResizerPanel,
 } from './Phase4Modals';
 import { NavAiLogo } from './NavAiLogo';
+import { SearchEngineLogo } from './SearchEngineIcons';
+import { AiAutomationHub } from './AiAutomationHub';
+import {
+  DEFAULT_BRIDGE_ORIGIN,
+  SharedAiAutomationState,
+  addCosmeticBlockRule,
+  splitConnectorsByLiveState,
+} from '../core/aiAutomation';
+import { Copy as CopyIcon, MousePointer2, Share2, ShieldBan } from 'lucide-react';
 
 export interface BrowserPrefsState {
   themeMode: AppThemeMode;
@@ -129,6 +138,7 @@ interface InteractiveBrowserProps {
   savedPages: SavedOfflinePage[];
   toastMessage: string | null;
   onNavigate: (rawInput: string) => void;
+  onOpenUrlInNewTab?: (rawInput: string, incognito: boolean, groupLabel?: string) => void;
   onGoHome: () => void;
   onBack: () => void;
   onForward: () => void;
@@ -154,6 +164,8 @@ interface InteractiveBrowserProps {
   onUpdatePrefs: (patch: Partial<BrowserPrefsState>) => void;
   onRecordBlockedAds?: (count: number) => void;
   onNotify: (message: string) => void;
+  aiState?: SharedAiAutomationState;
+  onUpdateAiState?: (updater: (prev: SharedAiAutomationState) => SharedAiAutomationState) => void;
 }
 
 type BrowserSubScreen =
@@ -164,6 +176,7 @@ type BrowserSubScreen =
   | 'privacy_vault'
   | 'plugins'
   | 'photo_resizer'
+  | 'ai_automation'
   | 'settings';
 
 function highlightMatches(text: string, query: string): React.ReactNode {
@@ -193,6 +206,7 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
   savedPages,
   toastMessage,
   onNavigate,
+  onOpenUrlInNewTab,
   onGoHome,
   onBack,
   onForward,
@@ -218,6 +232,8 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
   onUpdatePrefs,
   onRecordBlockedAds,
   onNotify,
+  aiState: externalAiState,
+  onUpdateAiState: externalUpdateAiState,
 }) => {
   const [subScreen, setSubScreen] = useState<BrowserSubScreen>('browser');
   const [homeSearch, setHomeSearch] = useState('');
@@ -229,6 +245,23 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [showMcpModal, setShowMcpModal] = useState(false);
+  const [showQuickAiSheet, setShowQuickAiSheet] = useState(false);
+  const [contextLink, setContextLink] = useState<{ title: string; url: string } | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [localAiState, setLocalAiState] = useState<SharedAiAutomationState>({
+    bridgeUrl: DEFAULT_BRIDGE_ORIGIN,
+    bridgeReachable: null,
+    isTestingBridge: false,
+    bridgeTestMessage: null,
+    connectors: [],
+    defaultConnectorId: '',
+    customApis: [],
+    customCosmeticRules: [],
+  });
+  const aiState = externalAiState ?? localAiState;
+  const setAiState = externalUpdateAiState ?? setLocalAiState;
+  const tabLongPressRef = useRef<number | null>(null);
+  const tabLongPressTriggeredRef = useRef(false);
   const [showShieldModal, setShowShieldModal] = useState(false);
   const [showFindBar, setShowFindBar] = useState(false);
   const [findQuery, setFindQuery] = useState('');
@@ -255,7 +288,7 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
   });
   const [mcp, setMcp] = useState<WebMcpState>({
     connected: false,
-    relayUrl: 'https://navai-mcp-relay.workers.dev',
+    relayUrl: DEFAULT_BRIDGE_ORIGIN,
     pairingCode: '',
     mcpEndpointUrl: '',
     authorizedTabId: null,
@@ -796,15 +829,15 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                 data-testid="search-engine-switcher"
                 onClick={() => setShowEngineMenu((v) => !v)}
                 aria-label={`Switch search engine (${SEARCH_ENGINES[prefs.searchEngine].label})`}
-                className="h-7 px-1.5 rounded-lg bg-[#0088A8] text-white text-[10px] font-bold flex items-center gap-0.5 hover:bg-[#00738F]"
+                className="h-7 px-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center gap-1 hover:bg-slate-50"
               >
-                <span>{SEARCH_ENGINES[prefs.searchEngine].label.slice(0, 2).toUpperCase()}</span>
-                <ChevronDown className="w-3 h-3" />
+                <SearchEngineLogo engine={prefs.searchEngine} size={14} />
+                <ChevronDown className="w-3 h-3 text-slate-600 dark:text-slate-300" />
               </button>
               {showEngineMenu && (
                 <div
                   role="menu"
-                  className={`absolute left-0 ${prefs.addressBarAtBottom ? 'bottom-9' : 'top-9'} z-50 w-44 rounded-xl border shadow-xl p-1 ${
+                  className={`absolute left-0 ${prefs.addressBarAtBottom ? 'bottom-9' : 'top-9'} z-50 w-48 rounded-xl border shadow-xl p-1 ${
                     isOledDark ? 'bg-[#0F1522] border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'
                   }`}
                 >
@@ -826,7 +859,10 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                             : 'hover:bg-slate-500/10'
                         }`}
                       >
-                        <span>{eng.label}</span>
+                        <span className="flex items-center gap-2">
+                          <SearchEngineLogo engine={engKey} size={15} />
+                          <span>{eng.label}</span>
+                        </span>
                         {selected && <Check className="w-3.5 h-3.5" />}
                       </button>
                     );
@@ -937,27 +973,61 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
           )}
         </div>
 
-        {/* AI MCP Live Engine Button */}
+        {/* Quick AI Status Button */}
         <button
           type="button"
-          onClick={() => setShowMcpModal(true)}
-          aria-label="AI MCP Engine"
+          data-testid="mobile-sparkles-btn"
+          onClick={() => setShowQuickAiSheet(true)}
+          aria-label="Quick AI Status"
           title={BRAND_CONFIG.mcpEngineStatus}
           className={`min-h-[40px] min-w-[36px] flex items-center justify-center rounded-xl hover:bg-slate-500/10 transition-colors ${
-            mcp.connected ? 'text-emerald-500' : 'text-[#0096C7] dark:text-[#00D4FF]'
+            mcp.connected || aiState.bridgeReachable
+              ? 'text-emerald-500'
+              : 'text-[#0096C7] dark:text-[#00D4FF]'
           }`}
         >
           <Sparkles className="w-4 h-4" />
         </button>
 
-        {/* Tab Count Square Badge */}
+        {/* Tab Count Square Badge (Tap: Switcher | Long-Press: New Tab) */}
         <button
           type="button"
+          data-testid="tab-counter-btn"
+          onPointerDown={() => {
+            tabLongPressTriggeredRef.current = false;
+            tabLongPressRef.current = window.setTimeout(() => {
+              tabLongPressTriggeredRef.current = true;
+              onNewTab(activeTab.isIncognito);
+              onNotify(activeTab.isIncognito ? 'New Private Tab opened' : 'New Tab opened');
+            }, 460);
+          }}
+          onPointerUp={() => {
+            if (tabLongPressRef.current !== null) {
+              window.clearTimeout(tabLongPressRef.current);
+              tabLongPressRef.current = null;
+            }
+          }}
+          onPointerCancel={() => {
+            if (tabLongPressRef.current !== null) {
+              window.clearTimeout(tabLongPressRef.current);
+              tabLongPressRef.current = null;
+            }
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onNewTab(activeTab.isIncognito);
+            onNotify('New Tab opened');
+          }}
           onClick={() => {
+            if (tabLongPressTriggeredRef.current) {
+              tabLongPressTriggeredRef.current = false;
+              return;
+            }
             setTabSwitcherMode(activeTab.isIncognito ? 'incognito' : 'normal');
             setShowTabSwitcher(true);
           }}
-          aria-label={`Open tab switcher (${tabsState.tabs.length} tabs)`}
+          aria-label={`Open tab switcher or hold for new tab (${tabsState.tabs.length} tabs)`}
+          title="Tap for Tabs · Hold for New Tab"
           className="min-h-[40px] min-w-[36px] flex items-center justify-center rounded-xl hover:bg-slate-500/10 transition-colors"
         >
           <span className="w-6 h-6 rounded-md border-[1.75px] border-current flex items-center justify-center text-[11px] font-bold tabular-nums">
@@ -1136,6 +1206,10 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                   <button
                     type="button"
                     onClick={() => triggerNav(item.url)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setContextLink({ title: item.title, url: item.url });
+                    }}
                     className="flex flex-col items-center w-full py-1 px-0.5 rounded-xl hover:bg-slate-500/10 transition-colors"
                   >
                     <span
@@ -1258,6 +1332,17 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
             ) : (
               portal && (
                 <article className={`space-y-4 ${activeTab.isDesktopMode ? 'text-[12px]' : 'text-sm'}`}>
+                  {/* Live Glowing Cyan AI Pointer HUD when AI is automating */}
+                  {(mcp.isSimulating || mcp.activeFieldId) && (
+                    <div
+                      data-testid="mobile-ai-pointer-hud"
+                      className="sticky top-2 z-20 ml-auto w-fit px-3 py-1.5 rounded-full bg-[#091524] border border-cyan-400 text-cyan-200 text-[11px] font-semibold shadow-lg flex items-center gap-1.5"
+                    >
+                      <MousePointer2 className="w-3.5 h-3.5 text-[#00D4FF]" />
+                      <span>{mcp.liveActionMessage || 'AI automating page…'}</span>
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/70 dark:border-slate-800">
                     <div className="min-w-0">
                       <p className="text-[11px] font-mono opacity-65 truncate">
@@ -1268,15 +1353,26 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                         {highlightMatches(translateDemoText(portal.heading), findQuery)}
                       </h2>
                     </div>
-                    <a
-                      href={activeTab.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label="Open external URL in new tab"
-                      className="shrink-0 p-2 rounded-lg hover:bg-slate-500/10"
-                    >
-                      <ExternalLink className="w-4 h-4 opacity-70" />
-                    </a>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="mobile-context-menu-trigger"
+                        onClick={() => setContextLink({ title: portal.title, url: activeTab.url })}
+                        aria-label="Open link context menu"
+                        className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[10.5px] font-semibold"
+                      >
+                        Link Menu
+                      </button>
+                      <a
+                        href={activeTab.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label="Open external URL in new tab"
+                        className="p-2 rounded-lg hover:bg-slate-500/10"
+                      >
+                        <ExternalLink className="w-4 h-4 opacity-70" />
+                      </a>
+                    </div>
                   </div>
 
                   <p className="text-xs leading-relaxed opacity-80">
@@ -1291,7 +1387,7 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                       humanPauseFieldId={mcp.humanPause?.fieldId}
                       forceDark={prefs.forceDarkWebPages}
                       onChange={(patch) => setRtpsForm((prev) => ({ ...prev, ...patch }))}
-                      onOpenMcpSheet={() => setShowMcpModal(true)}
+                      onOpenMcpSheet={() => setSubScreen('ai_automation')}
                       onAttemptFinalSubmit={() => {
                         setRtpsForm((prev) => ({
                           ...prev,
@@ -1302,26 +1398,58 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                     />
                   )}
 
-                  <div className={activeTab.isDesktopMode ? 'grid grid-cols-2 gap-3' : 'space-y-3'}>
-                    {portal.sections.map((section) => (
-                      <section
-                        key={section.title}
-                        className={`p-3.5 rounded-xl border ${
-                          readerModeActive
-                            ? 'border-current/15 bg-transparent'
-                            : prefs.forceDarkWebPages
-                              ? 'bg-[#141923] border-slate-800'
-                              : 'bg-slate-50 border-slate-200/80'
-                        }`}
+                  {aiState.customCosmeticRules.some(
+                    (r) => r.host.toLowerCase() === extractDisplayHost(activeTab.url).toLowerCase()
+                  ) && (
+                    <div className="px-3 py-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-[11px] flex items-center justify-between gap-2">
+                      <span>Element hidden on {extractDisplayHost(activeTab.url)}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const host = extractDisplayHost(activeTab.url).toLowerCase();
+                          setAiState((prev) => ({
+                            ...prev,
+                            customCosmeticRules: prev.customCosmeticRules.filter(
+                              (r) => r.host.toLowerCase() !== host
+                            ),
+                          }));
+                          onNotify('Blocked elements restored');
+                        }}
+                        className="px-2 py-0.5 rounded-lg bg-amber-600 text-white font-semibold"
                       >
-                        <h3 className="text-xs font-semibold">
-                          {highlightMatches(translateDemoText(section.title), findQuery)}
-                        </h3>
-                        <p className="text-xs mt-1.5 leading-relaxed opacity-80">
-                          {highlightMatches(translateDemoText(section.body), findQuery)}
-                        </p>
-                      </section>
-                    ))}
+                        Restore
+                      </button>
+                    </div>
+                  )}
+
+                  <div className={activeTab.isDesktopMode ? 'grid grid-cols-2 gap-3' : 'space-y-3'}>
+                    {portal.sections.map((section) => {
+                      const host = extractDisplayHost(activeTab.url).toLowerCase();
+                      const selectorKey = `section:${section.title}`;
+                      const hiddenByBlocker = aiState.customCosmeticRules.some(
+                        (r) => r.host.toLowerCase() === host && r.selector === selectorKey
+                      );
+                      if (hiddenByBlocker) return null;
+                      return (
+                        <section
+                          key={section.title}
+                          className={`p-3.5 rounded-xl border ${
+                            readerModeActive
+                              ? 'border-current/15 bg-transparent'
+                              : prefs.forceDarkWebPages
+                                ? 'bg-[#141923] border-slate-800'
+                                : 'bg-slate-50 border-slate-200/80'
+                          }`}
+                        >
+                          <h3 className="text-xs font-semibold">
+                            {highlightMatches(translateDemoText(section.title), findQuery)}
+                          </h3>
+                          <p className="text-xs mt-1.5 leading-relaxed opacity-80">
+                            {highlightMatches(translateDemoText(section.body), findQuery)}
+                          </p>
+                        </section>
+                      );
+                    })}
                   </div>
 
                   {/* Manual File Upload Test (100% manual per Phase 1 spec) */}
@@ -1686,6 +1814,27 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
               <h3 className="text-sm font-bold">Settings</h3>
             </div>
 
+            {/* AI & AUTOMATION TOP GROUP */}
+            <button
+              type="button"
+              data-testid="settings-ai-automation-row"
+              onClick={() => setSubScreen('ai_automation')}
+              className="w-full p-3 rounded-2xl border border-sky-300/80 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-900/25 flex items-center justify-between gap-2 text-left hover:bg-sky-100/70 dark:hover:bg-sky-900/40 transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-[#0284C7] text-white flex items-center justify-center shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#0369A1] dark:text-[#00D4FF]">AI Automation</p>
+                  <p className="text-[11px] opacity-75 truncate">
+                    Live Bridge, Grok AI, Sarvam, Custom APIs ({splitConnectorsByLiveState(aiState.connectors).connectedModels.length} connected)
+                  </p>
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-[#0284C7] shrink-0" />
+            </button>
+
             <div>
               <p className="text-[11px] font-bold text-[#0088A8] dark:text-[#00D4FF] mb-2">
                 App Theme
@@ -1712,19 +1861,20 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
               <p className="text-[11px] font-bold text-[#0088A8] dark:text-[#00D4FF] mb-2">
                 Search Engine
               </p>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(['GOOGLE', 'DUCKDUCKGO', 'BING'] as SearchEngineId[]).map((engine) => (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {(Object.keys(SEARCH_ENGINES) as SearchEngineId[]).map((engine) => (
                   <button
                     key={engine}
                     type="button"
                     onClick={() => onUpdatePrefs({ searchEngine: engine })}
-                    className={`py-2 px-2 text-xs font-medium rounded-xl border transition-colors ${
+                    className={`py-2 px-2 text-xs font-medium rounded-xl border transition-colors flex items-center justify-center gap-1.5 ${
                       prefs.searchEngine === engine
                         ? 'bg-[#0B132B] text-white border-[#0B132B] dark:bg-[#00D4FF] dark:text-[#0B132B] dark:border-[#00D4FF]'
                         : 'border-slate-300 dark:border-slate-700'
                     }`}
                   >
-                    {SEARCH_ENGINES[engine].label}
+                    <SearchEngineLogo engine={engine} size={14} />
+                    <span className="truncate">{SEARCH_ENGINES[engine].label}</span>
                   </button>
                 ))}
               </div>
@@ -1953,6 +2103,43 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
           <PhotoResizerPanel
             onNotify={onNotify}
             onBack={() => setSubScreen('browser')}
+          />
+        )}
+
+        {/* v1.3.0 AI AUTOMATION HUB SUB-SCREEN */}
+        {subScreen === 'ai_automation' && (
+          <AiAutomationHub
+            compact
+            activeTabUrl={activeTab.url}
+            activeTabIncognito={activeTab.isIncognito}
+            aiState={aiState}
+            customBlockedDomains={customBlockedDomains}
+            onBack={() => setSubScreen('settings')}
+            onUpdateAiState={setAiState}
+            onRunLivePointerDemo={() => {
+              setSubScreen('browser');
+              runActionSequence([
+                { type: 'fill', id: 'applicantName', label: 'Applicant Name', value: 'Aarav Kumar' },
+                { type: 'fill', id: 'fatherName', label: 'Father Name', value: 'Rajesh Prasad' },
+                { type: 'fill', id: 'dob', label: 'Date of Birth', value: '2001-05-14' },
+                { type: 'select', id: 'state', option: 'Bihar' },
+                { type: 'select', id: 'district', option: 'Patna' },
+                { type: 'select', id: 'block', option: 'Phulwari Sharif' },
+                { type: 'fill', id: 'photoUpload', fieldType: 'file', value: '/sdcard/photo.jpg' },
+              ]);
+            }}
+            onCopyFormPrompt={handleCopyZeroMcpPrompt}
+            onExecuteZeroMcpJson={(raw) => {
+              handleExecuteZeroMcp(raw);
+              setSubScreen('browser');
+            }}
+            onAddBlockedDomain={(d) =>
+              setCustomBlockedDomains((prev) => (prev.includes(d) ? prev : [...prev, d]))
+            }
+            onRemoveBlockedDomain={(d) =>
+              setCustomBlockedDomains((prev) => prev.filter((item) => item !== d))
+            }
+            onNotify={onNotify}
           />
         )}
       </div>
@@ -2649,6 +2836,285 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
               </div>
             </div>
           </form>
+        </div>
+      )}
+      {/* SPARKLES QUICK AI STATUS SHEET */}
+      {showQuickAiSheet && (() => {
+        const quickConnected = splitConnectorsByLiveState(aiState.connectors).connectedModels;
+        const quickDefault =
+          quickConnected.find((c) => c.id === aiState.defaultConnectorId) ??
+          quickConnected[0] ??
+          null;
+        return (
+          <div className="absolute inset-0 z-40 bg-black/50 flex items-end p-2">
+            <div
+              role="dialog"
+              aria-label="Quick AI Status"
+              className={`w-full rounded-3xl border p-4 space-y-3 shadow-2xl ${
+                isOledDark ? 'bg-[#0F172A] border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#0284C7] dark:text-[#00D4FF]" />
+                  <h4 className="text-sm font-bold">Quick AI Bridge Status</h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowQuickAiSheet(false)}
+                  aria-label="Close Quick AI Status"
+                  className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-slate-500/10"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs opacity-80">
+                Bridge:{' '}
+                <strong className={aiState.bridgeReachable ? 'text-emerald-600 dark:text-emerald-400' : ''}>
+                  {aiState.bridgeReachable ? 'Connected & Live' : 'Offline (Manual Connect)'}
+                </strong>{' '}
+                · Active AI: <strong>{quickDefault ? quickDefault.label : 'None Connected'}</strong>
+              </p>
+
+              {quickConnected.length > 0 && (
+                <div className="space-y-1.5 pt-1 border-t border-slate-200 dark:border-slate-800">
+                  <p className="text-[11px] font-semibold opacity-70">Switch Default Active AI:</p>
+                  {quickConnected.map((model) => {
+                    const selected = quickDefault?.id === model.id;
+                    return (
+                      <label
+                        key={model.id}
+                        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer ${
+                          selected
+                            ? 'border-[#0284C7] bg-sky-50 dark:bg-sky-950/30 font-semibold'
+                            : 'border-slate-200 dark:border-slate-800'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 truncate">
+                          <input
+                            type="radio"
+                            name="mobile-quick-ai-model"
+                            checked={selected}
+                            onChange={() => {
+                              setAiState((prev) => ({ ...prev, defaultConnectorId: model.id }));
+                              onNotify(`Default AI: ${model.label}`);
+                            }}
+                            className="accent-[#0284C7]"
+                          />
+                          <span className="truncate">{model.label}</span>
+                        </span>
+                        <span className="text-[10px] font-mono opacity-70">{model.modelHint}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowQuickAiSheet(false);
+                    setSubScreen('ai_automation');
+                  }}
+                  className="flex-1 py-2.5 rounded-xl bg-[#0284C7] text-white text-xs font-bold"
+                >
+                  Open AI Automation
+                </button>
+                {mcp.connected || mcp.isSimulating ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowQuickAiSheet(false);
+                      handleEmergencyStop();
+                    }}
+                    className="px-3 py-2.5 rounded-xl bg-red-600 text-white text-xs font-bold"
+                  >
+                    STOP AI
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowQuickAiSheet(false);
+                      runActionSequence([
+                        { type: 'fill', id: 'applicantName', label: 'Applicant Name', value: 'Aarav Kumar' },
+                        { type: 'fill', id: 'fatherName', label: 'Father Name', value: 'Rajesh Prasad' },
+                        { type: 'select', id: 'state', option: 'Bihar' },
+                        { type: 'select', id: 'district', option: 'Patna' },
+                        { type: 'fill', id: 'photoUpload', fieldType: 'file', value: '/sdcard/photo.jpg' },
+                      ]);
+                    }}
+                    className="px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+                  >
+                    Live Demo
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 10-ITEM QUETTA LONG-PRESS CONTEXT MENU */}
+      {contextLink && (
+        <div className="absolute inset-0 z-40 bg-black/50 flex items-end p-2">
+          <div
+            role="dialog"
+            aria-label="Quetta Link Context Menu"
+            className={`w-full rounded-3xl border overflow-hidden shadow-2xl ${
+              isOledDark ? 'bg-[#0F172A] border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'
+            }`}
+          >
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-bold truncate">{contextLink.title}</p>
+                <p className="text-[11px] font-mono opacity-65 truncate">{contextLink.url}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setContextLink(null)}
+                aria-label="Close context menu"
+                className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-slate-500/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-1.5 text-xs max-h-[60vh] overflow-y-auto">
+              {[
+                {
+                  label: 'Open in new tab',
+                  icon: Plus,
+                  act: () =>
+                    onOpenUrlInNewTab
+                      ? onOpenUrlInNewTab(contextLink.url, false)
+                      : triggerNav(contextLink.url),
+                },
+                {
+                  label: 'Open in new tab in group',
+                  icon: Plus,
+                  act: () =>
+                    onOpenUrlInNewTab
+                      ? onOpenUrlInNewTab(contextLink.url, false, 'Group')
+                      : triggerNav(contextLink.url),
+                },
+                {
+                  label: 'Open in New Private Tab',
+                  icon: EyeOff,
+                  act: () =>
+                    onOpenUrlInNewTab
+                      ? onOpenUrlInNewTab(contextLink.url, true)
+                      : onNewTab(true),
+                },
+                {
+                  label: 'Open in new window',
+                  icon: Monitor,
+                  act: () =>
+                    onOpenUrlInNewTab
+                      ? onOpenUrlInNewTab(contextLink.url, false)
+                      : triggerNav(contextLink.url),
+                },
+                { label: 'Preview page', icon: ExternalLink, act: () => setPreviewUrl(contextLink.url) },
+                { label: 'Copy Link', icon: CopyIcon, act: () => { navigator.clipboard?.writeText(contextLink.url); onNotify('Link copied'); } },
+                { label: 'Copy Text', icon: FileText, act: () => { navigator.clipboard?.writeText(contextLink.title); onNotify('Text copied'); } },
+                { label: 'Download link', icon: Download, act: () => onTriggerDownload(`${extractDisplayHost(contextLink.url)}.html`, contextLink.url, '42 KB') },
+                {
+                  label: 'Share...',
+                  icon: Share2,
+                  act: () => {
+                    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+                      navigator.share({ title: contextLink.title, url: contextLink.url }).catch(() => {
+                        navigator.clipboard?.writeText(contextLink.url);
+                      });
+                      onNotify('Share sheet opened');
+                    } else {
+                      navigator.clipboard?.writeText(contextLink.url);
+                      onNotify('Share link copied to clipboard');
+                    }
+                  },
+                },
+                {
+                  label: 'Block element...',
+                  icon: ShieldBan,
+                  act: () => {
+                    const host = extractDisplayHost(contextLink.url) || extractDisplayHost(activeTab.url);
+                    const firstSectionTitle = resolvePortalContent(activeTab.url).sections[0]?.title || 'card-0';
+                    setAiState((prev) => ({
+                      ...prev,
+                      customCosmeticRules: addCosmeticBlockRule(
+                        prev.customCosmeticRules,
+                        host,
+                        `section:${firstSectionTitle}`
+                      ),
+                    }));
+                    onNotify(`Element blocked on ${host}`);
+                  },
+                },
+              ].map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => {
+                      item.act();
+                      setContextLink(null);
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl hover:bg-slate-500/10 text-left font-medium"
+                  >
+                    <span>{item.label}</span>
+                    <Icon className="w-3.5 h-3.5 opacity-70" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PREVIEW PAGE MODAL SHEET */}
+      {previewUrl && (
+        <div className="absolute inset-0 z-40 bg-black/50 flex items-end p-2">
+          <div
+            role="dialog"
+            aria-label="Preview Page"
+            className={`w-full rounded-3xl border p-4 space-y-3 shadow-2xl ${
+              isOledDark ? 'bg-[#0F172A] border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
+              <div className="min-w-0">
+                <p className="text-xs font-bold">Preview page</p>
+                <p className="text-[11px] font-mono opacity-65 truncate">{previewUrl}</p>
+              </div>
+              <button type="button" onClick={() => setPreviewUrl(null)} className="p-1">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs opacity-80 leading-relaxed">
+              {resolvePortalContent(previewUrl).subheading}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPreviewUrl(null)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = previewUrl;
+                  setPreviewUrl(null);
+                  triggerNav(target);
+                }}
+                className="px-4 py-1.5 rounded-lg bg-[#0284C7] text-white text-xs font-semibold"
+              >
+                Open Tab
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

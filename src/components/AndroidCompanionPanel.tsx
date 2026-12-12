@@ -17,8 +17,10 @@ import aiConnectorsScreenKt from '../../app/src/main/java/com/navai/browser/ui/m
 import bottomAddressBarKt from '../../app/src/main/java/com/navai/browser/ui/BottomAddressBar.kt?raw';
 import settingsScreenKt from '../../app/src/main/java/com/navai/browser/ui/SettingsScreen.kt?raw';
 import domBridgeJs from '../../app/src/main/assets/js/navai_dom_bridge.js?raw';
+import desktopMainTs from '../../desktop/src/main.ts?raw';
 import proguardRulesPro from '../../app/proguard-rules.pro?raw';
 import workflowYml from '../../.github/workflows/build-apk.yml?raw';
+import pcWorkflowYml from '../../.github/workflows/build-pc-browser.yml?raw';
 import mainActivityKt from '../../app/src/main/java/com/navai/browser/MainActivity.kt?raw';
 import masterChecklistMd from '../../MASTER_CHECKLIST.md?raw';
 
@@ -33,54 +35,56 @@ interface AndroidCompanionPanelProps {
   blockedAdsTotal: number;
 }
 
-const V120_CHECKLIST = [
+const V130_CHECKLIST = [
   {
     id: '1',
-    section: 'NextGenEra AI Bridge',
-    title: 'Zero-Firebase Cloudflare SQLite DO + WebSocket Hibernation',
-    detail: 'Permanent Connectors, OAuth 2.1 (PKCE + Basic/Post Secret), Token Rotation & Instant Terminate (401)',
+    section: 'Settings → AI Automation',
+    title: 'Manual Connect & Test Bridge + 1-Click Free Cloudflare Deploy',
+    detail: 'Zero startup Connecting/DNS spam; explicit Connect & Test button, GitHub Actions Cloudflare Deploy, Generate Connector, and permanent Terminate delete',
   },
   {
     id: '2',
-    section: 'Sarvam AI Native',
-    title: 'Sarvam Custom REST API (/api/v1/browser/*) + OpenAPI 3.1.0',
-    detail: '1-click /openapi.json import with 10 unified multi-page browser tools & Bearer Token auth',
+    section: 'Custom APIs & Grok AI',
+    title: 'Add Custom API Modal + Grok AI + Connected-Only Models Roster',
+    detail: 'HTTPS/wildcard host check, Bearer/Basic/Custom Header auth, masked Token, Use in chats toggle, and separate Ready Credentials drawer',
   },
   {
     id: '3',
-    section: 'Multi-Page DOM Engine',
-    title: '10-Tool Batch Workflow + Cascading AJAX + Hard Safety Shields',
-    detail: 'Auto-pauses on CAPTCHA, OTP, File/Photo Uploads & Final Submit with pulsing green highlight',
+    section: 'WebView & Quetta Touch',
+    title: '90% Black/Blank Page Fix + Long-Press [N] + 10-Item Context Menu',
+    detail: 'Scrollable viewport, hardware layer fix, long-press [N] -> New Tab, and Preview page + Copy Text + Block element context actions',
   },
   {
     id: '4',
-    section: 'Quetta Cyan-Blue UI',
-    title: 'Direct Inline Address Bar + 7-Engine Switcher (Zero Popup)',
-    detail: 'Cyan-sky-blue status bar, native swipe-back navigation, zero Video/Booklist/Extensions bloat',
+    section: 'Icons, Widget & Downloads',
+    title: '7 Vector Search Logos + Quetta Home Widget + Download Notifications',
+    detail: 'Multi-color Search Engine SVG marks, Home Screen Search+AI+Incognito widget, and Android active/complete Download notifications',
   },
   {
     id: '5',
-    section: 'RTPS Bihar & Govt Fix',
-    title: 'Sanitized Chrome UA + ServicePlus Popups + SSL Challenge',
-    detail: 'Fixes ServiceOnline Bihar, NIC modals, 3rd-party cookies, and multi-window government forms',
+    section: 'Free PC Desktop Browser',
+    title: 'Windows (.exe) & Linux (.AppImage) Chromium Shell via GitHub CI',
+    detail: 'Full desktop browser in desktop/ sharing navai_dom_bridge.js, Sparkles AI status, Custom APIs, and 0% Firebase',
   },
   {
     id: '6',
-    section: 'Deep Settings & Hub',
-    title: '10 Quetta Settings Sub-Screens + Favorites Export/Import JSON',
-    detail: 'Privacy Guard, Lock Access, Delete Specific Data, Accessibility, Advanced Bridge & About',
+    section: 'Dual Preview Canvas',
+    title: 'Interactive Mobile (Android) + PC Desktop Browser Workspace',
+    detail: 'Switch cleanly between Android Mobile and PC Desktop Browser with synced AI Automation & live Cyan AI Pointer overlay',
   },
 ];
 
 const SOURCE_FILES = [
   { id: 'bridge-do', path: 'mcp-bridge-cloudflare/src/deviceBridgeDo.ts', label: 'Cloudflare SQLite Bridge', content: deviceBridgeDoTs },
   { id: 'ai-connectors', path: 'app/.../ui/mcp/AiConnectorsScreen.kt', label: 'AiConnectorsScreen.kt', content: aiConnectorsScreenKt },
+  { id: 'desktop-main', path: 'desktop/src/main.ts', label: 'PC Desktop main.ts', content: desktopMainTs },
   { id: 'dom-bridge', path: 'app/src/main/assets/js/navai_dom_bridge.js', label: 'navai_dom_bridge.js', content: domBridgeJs },
   { id: 'address-bar', path: 'app/.../ui/BottomAddressBar.kt', label: 'BottomAddressBar.kt', content: bottomAddressBarKt },
   { id: 'settings', path: 'app/.../ui/SettingsScreen.kt', label: 'SettingsScreen.kt', content: settingsScreenKt },
   { id: 'activity', path: 'app/.../MainActivity.kt', label: 'MainActivity.kt', content: mainActivityKt },
   { id: 'proguard', path: 'app/proguard-rules.pro', label: 'proguard-rules.pro', content: proguardRulesPro },
-  { id: 'ci', path: '.github/workflows/build-apk.yml', label: 'GitHub CI Builder', content: workflowYml },
+  { id: 'ci', path: '.github/workflows/build-apk.yml', label: 'Android CI Builder', content: workflowYml },
+  { id: 'pc-ci', path: '.github/workflows/build-pc-browser.yml', label: 'PC .exe/.AppImage CI', content: pcWorkflowYml },
   { id: 'checklist', path: 'MASTER_CHECKLIST.md', label: 'Master Checklist', content: masterChecklistMd },
   { id: 'hindi-guide', path: 'OWNER_LAUNCH_GUIDE_HINDI.md', label: 'Hindi Launch Guide', content: ownerLaunchGuideMd },
 ];
@@ -94,7 +98,7 @@ export const AndroidCompanionPanel: React.FC<AndroidCompanionPanelProps> = ({
   blockedAdsTotal,
 }) => {
   const [selectedFileId, setSelectedFileId] = useState(SOURCE_FILES[0].id);
-  const [checklistPhase, setChecklistPhase] = useState<'v120' | 'phase5' | 'phase4' | 'phase3' | 'phase2' | 'phase1'>('v120');
+  const [checklistPhase, setChecklistPhase] = useState<'v130' | 'phase5' | 'phase4' | 'phase3' | 'phase2' | 'phase1'>('v130');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const selectedFile = SOURCE_FILES.find((f) => f.id === selectedFileId) ?? SOURCE_FILES[0];
@@ -103,8 +107,8 @@ export const AndroidCompanionPanel: React.FC<AndroidCompanionPanelProps> = ({
     : sanitizeMobileUserAgent(DEFAULT_ANDROID_WEBVIEW_UA);
 
   const activeChecklist =
-    checklistPhase === 'v120'
-      ? V120_CHECKLIST
+    checklistPhase === 'v130'
+      ? V130_CHECKLIST
       : checklistPhase === 'phase5'
         ? PHASE5_CHECKLIST
         : checklistPhase === 'phase4'
@@ -126,9 +130,9 @@ export const AndroidCompanionPanel: React.FC<AndroidCompanionPanelProps> = ({
       {/* Segmented Section Switcher (Mobile/Tablet only; desktop uses Top Bar) */}
       <div className="md:hidden flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-fit max-w-full overflow-x-auto">
         {[
-          { id: 'overview' as const, label: 'v1.2.0 Audit Checklist' },
-          { id: 'code' as const, label: 'Android Kotlin & Bridge' },
-          { id: 'guide' as const, label: 'Hindi APK & Bridge Guide' },
+          { id: 'overview' as const, label: 'v1.3.0 Audit Checklist' },
+          { id: 'code' as const, label: 'Android & PC Source' },
+          { id: 'guide' as const, label: 'Hindi Build & Bridge Guide' },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -150,10 +154,10 @@ export const AndroidCompanionPanel: React.FC<AndroidCompanionPanelProps> = ({
         <div className="space-y-6">
           <div className="space-y-2">
             <h1 className="text-2xl lg:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
-              NavAI Browser v{BRAND_CONFIG.versionName} — NextGenEra AI Connectors &amp; Quetta Cyan-Blue Engine
+              NavAI Browser v{BRAND_CONFIG.versionName} — AI Automation Hub, Custom APIs &amp; Mobile + PC Engine
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
-              Pure Kotlin + Jetpack Compose Material 3 + Native Android System WebView. Features Zero-Firebase Permanent AI Connectors (MCP + OAuth 2.1 + Sarvam AI Custom REST API &amp; OpenAPI 3.1.0), 10-tool multi-page DOM engine, RTPS Bihar compatibility, direct inline 7-engine search bar, native swipe-back navigation, and Zero-PII privacy.
+              Pure Kotlin + Jetpack Compose Android Browser paired with a free Windows/Linux Chromium Desktop App. Features Settings → AI Automation, 1-Click Cloudflare Bridge Deploy, Add Custom API, Grok/Sarvam/ChatGPT/Claude MCP connectors, 7 Brand Search SVG Logos, Home Screen Widget, Download Notifications, and Zero-PII privacy.
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
               {BRAND_CONFIG.applicationId} · v{BRAND_CONFIG.versionName} (code {BRAND_CONFIG.versionCode}) · 0% Firebase · Built by Pravej Ahmad
@@ -208,7 +212,7 @@ export const AndroidCompanionPanel: React.FC<AndroidCompanionPanelProps> = ({
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                 {[
-                  { id: 'v120' as const, label: 'v1.2.0 Upgrade (6/6)' },
+                  { id: 'v130' as const, label: 'v1.3.0 Upgrade (6/6)' },
                   { id: 'phase5' as const, label: 'Phase 5: Audit (8/8)' },
                   { id: 'phase4' as const, label: 'Phase 4: Tools (9/9)' },
                   { id: 'phase3' as const, label: 'Phase 3: Core Shield (10/10)' },
@@ -230,7 +234,7 @@ export const AndroidCompanionPanel: React.FC<AndroidCompanionPanelProps> = ({
                 ))}
               </div>
               <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
-                v1.2.0 Production Ready
+                v1.3.0 Production Ready
               </span>
             </div>
 
@@ -308,51 +312,51 @@ export const AndroidCompanionPanel: React.FC<AndroidCompanionPanelProps> = ({
         </div>
       )}
 
-      {/* SECTION 3: HINDI + ENGLISH ZERO-ANDROID-STUDIO APK & CLOUDFLARE BRIDGE GUIDE */}
+      {/* SECTION 3: HINDI + ENGLISH ZERO-ANDROID-STUDIO APK, PC DESKTOP & CLOUDFLARE BRIDGE GUIDE */}
       {activeSection === 'guide' && (
         <div className="space-y-4">
           <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0F17] space-y-4">
             <div className="flex items-center gap-2.5">
               <Smartphone className="w-5 h-5 text-[#0088A8] dark:text-[#00D4FF]" />
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                बिना Android Studio और 0% Firebase के v1.2.0 APK + Cloudflare AI Bridge सेटअप
+                1-क्लिक में v1.3.0 Android APK + Windows/Linux PC ब्राउज़र + फ्री Cloudflare AI Bridge चलाएँ
               </h2>
             </div>
 
             <ol className="space-y-3.5 text-sm text-slate-700 dark:text-slate-300">
               <li className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
                 <p className="font-bold text-slate-900 dark:text-white">
-                  01. ₹0 फ्री Cloudflare SQLite AI Bridge डिप्लॉय करें (1 बार)
+                  01. GitHub से 1-क्लिक ₹0 फ्री Cloudflare SQLite AI Bridge डिप्लॉय करें
                 </p>
                 <p className="text-xs mt-1 leading-relaxed">
-                  <code className="font-mono">mcp-bridge-cloudflare/</code> फ़ोल्डर में <code className="font-mono">npx wrangler deploy</code> चलाएँ। आपको आपका परमानेंट URL (जैसे <code className="font-mono">https://navai-bridge.&lt;user&gt;.workers.dev</code>) मिलेगा। यह 0% Firebase और WebSocket Hibernation के साथ फ्री चलता है।
+                  Cloudflare Dashboard में API Token बनाएँ → GitHub Repo Secrets में <code className="font-mono">CLOUDFLARE_API_TOKEN</code> व <code className="font-mono">CLOUDFLARE_ACCOUNT_ID</code> डालें → Actions में <strong>Deploy Free Cloudflare AI Bridge</strong> चलाएँ और Settings → <strong>AI Automation</strong> में अपना <code className="font-mono">*.workers.dev</code> URL पेस्ट करके <strong>Connect &amp; Test Bridge</strong> दबाएँ।
                 </p>
               </li>
 
               <li className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
                 <p className="font-bold text-slate-900 dark:text-white">
-                  02. BrandConfig.kt में अपना Bridge URL और GitHub Repo अपडेट करें
+                  02. Grok, Sarvam, ChatGPT, Claude या Custom API जोड़ें
                 </p>
                 <p className="text-xs mt-1 leading-relaxed">
-                  <code className="font-mono">app/.../core/BrandConfig.kt</code> में <code className="font-mono">DEFAULT_MCP_BRIDGE_URL</code> और <code className="font-mono">GITHUB_OWNER</code> सेट करें — फिर यूज़र को कभी भी कोई सर्वर URL नहीं डालना पड़ेगा!
+                  <strong>Settings → AI Automation</strong> में <strong>Generate Connector</strong> से Permanent लिंक बनाएँ या <strong>Add Custom API</strong> दबाकर Name, HTTPS Host, Bearer/Basic/Custom Header व Token लोकल सेव करें।
                 </p>
               </li>
 
               <li className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
                 <p className="font-bold text-slate-900 dark:text-white">
-                  03. GitHub Actions से 1 क्लिक में NavAI-Browser-v1.2.0.apk बनवाएँ
+                  03. Android APK + Windows (.exe) / Linux (.AppImage) GitHub Actions से बनाएँ
                 </p>
                 <p className="text-xs mt-1 leading-relaxed">
-                  GitHub <strong>Actions</strong> टैब → <strong>Build NavAI Browser Android APK</strong> चुनें। सभी 52+ Unit Tests और Lint पास होने के बाद <code className="font-mono">v1.2.0 (versionCode 7)</code> APK डाउनलोड करें।
+                  GitHub <strong>Actions</strong> में <strong>Build NavAI Browser Android APK</strong> (<code className="font-mono">v1.3.0</code>, <code className="font-mono">versionCode 8</code>) और <strong>Build NavAI PC Desktop Browser</strong> चलाकर फ्री में Android APK व PC ब्राउज़र डाउनलोड करें।
                 </p>
               </li>
 
               <li className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
                 <p className="font-bold text-slate-900 dark:text-white">
-                  04. Sarvam AI, ChatGPT, Claude, Gemini में 1 बार लिंक सेव करें
+                  04. ऊपर Workspace टूलबार से Mobile ↔ PC Desktop ब्राउज़र स्विच करें
                 </p>
                 <p className="text-xs mt-1 leading-relaxed">
-                  ब्राउज़र में <strong>AI Connectors</strong> खोलें → <strong>Generate Permanent Connector</strong> दबाएँ → 7 कॉपी-रेडी फील्ड्स (MCP URL, OAuth Client ID &amp; Secret, Direct Link, Bearer Token, Sarvam OpenAPI 3.1 Spec) सेव करें और <strong>Terminate</strong> दबाने तक लाइव काम करें।
+                  आप इस प्रीव्यू कैनवस में <strong>Mobile (Android)</strong> और <strong>PC Desktop Browser</strong> दोनों को एक साथ टेस्ट कर सकते हैं — Sparkles (✨), 7 Search Brand Logos, Long-Press Context Menu व Live AI Pointer HUD सहित।
                 </p>
               </li>
             </ol>
