@@ -1,0 +1,74 @@
+name: Build NavAI Desktop Browser (Windows & Linux)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+    paths:
+      - 'desktop/**'
+      - 'app/src/main/assets/js/navai_dom_bridge.js'
+      - '.github/workflows/build-pc-browser.yml'
+
+jobs:
+  build-windows:
+    name: Windows (.exe Installer & Portable)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'desktop/package.json'
+
+      - name: Install Desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck & Build Windows NSIS / Portable
+        working-directory: desktop
+        run: |
+          npm run typecheck
+          npm run dist:win
+
+      - name: Upload Windows .exe Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NavAI-Browser-Windows-v1.3.0
+          path: desktop/release/*.exe
+
+  build-linux:
+    name: Linux (.AppImage)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'desktop/package.json'
+
+      - name: Install Desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck & Build Linux AppImage
+        working-directory: desktop
+        run: |
+          npm run typecheck
+          npm run dist:linux
+
+      - name: Upload Linux AppImage Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NavAI-Browser-Linux-v1.3.0
+          path: desktop/release/*.AppImage
