@@ -3,9 +3,12 @@ package com.navai.browser.ui
 import android.content.Intent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,28 +19,49 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Launch
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.Tab
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +78,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -63,6 +88,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.navai.browser.adblock.AdBlockEngine
@@ -78,6 +104,7 @@ import com.navai.browser.data.SpeedDialEntity
 import com.navai.browser.downloads.DownloadController
 import com.navai.browser.engine.OfflinePageSaver
 import com.navai.browser.engine.TabManager
+import com.navai.browser.mcp.McpConnectionState
 import com.navai.browser.mcp.McpSessionManager
 import com.navai.browser.plugins.BuiltInPluginsController
 import com.navai.browser.plugins.UserscriptEngine
@@ -137,6 +164,8 @@ fun BrowserScreen(
     downloadController: DownloadController,
     fullscreenVideoView: View?,
     blockedPopupUrl: String?,
+    openAiAutomationFromIntent: Boolean = false,
+    onConsumeAiAutomationIntent: () -> Unit = {},
     onDismissBlockedPopup: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestBiometricAuth: (
@@ -192,11 +221,22 @@ fun BrowserScreen(
     }
 
     var currentScreen by remember { mutableStateOf(ActiveScreen.BROWSER) }
+    var aiConnectorsReturnScreen by remember { mutableStateOf(ActiveScreen.BROWSER) }
     var openSettingsAtAdvanced by remember { mutableStateOf(false) }
     var showTabSwitcher by remember { mutableStateOf(false) }
     var showMenuSheet by remember { mutableStateOf(false) }
     var showShieldSheet by remember { mutableStateOf(false) }
     var showFormRecipesSheet by remember { mutableStateOf(false) }
+    var showQuickAiSheet by remember { mutableStateOf(false) }
+    var previewPageUrl by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(openAiAutomationFromIntent) {
+        if (openAiAutomationFromIntent) {
+            aiConnectorsReturnScreen = ActiveScreen.BROWSER
+            currentScreen = ActiveScreen.AI_CONNECTORS
+            onConsumeAiAutomationIntent()
+        }
+    }
 
     // Interactive states
     var isVaultUnlocked by remember { mutableStateOf(false) }
@@ -254,7 +294,9 @@ fun BrowserScreen(
         when {
             fullscreenVideoView != null -> onExitFullscreenVideo()
             pendingSslError != null -> tabManager.resolvePendingSslError(false)
+            previewPageUrl != null -> previewPageUrl = null
             pendingContextMenu != null -> tabManager.dismissContextMenu()
+            showQuickAiSheet -> showQuickAiSheet = false
             showFindBar -> {
                 showFindBar = false
                 findQuery = ""
@@ -265,6 +307,10 @@ fun BrowserScreen(
             showShieldSheet -> showShieldSheet = false
             showMenuSheet -> showMenuSheet = false
             showTabSwitcher -> showTabSwitcher = false
+            currentScreen == ActiveScreen.AI_CONNECTORS -> {
+                currentScreen = aiConnectorsReturnScreen
+                aiConnectorsReturnScreen = ActiveScreen.BROWSER
+            }
             currentScreen != ActiveScreen.BROWSER -> {
                 openSettingsAtAdvanced = false
                 currentScreen = ActiveScreen.BROWSER
@@ -512,11 +558,16 @@ fun BrowserScreen(
                 uiState = mcpState,
                 activePageTitle = activeTab.title.ifBlank { UrlUtils.extractDisplayHost(activeTab.url) },
                 customBlockedDomains = prefs.customBlockedDomains,
+                onTestAndConnectBridge = { customUrl ->
+                    onRequestNotificationPermission()
+                    mcpSessionManager.testAndConnectBridge(customUrl)
+                },
                 onGenerateConnector = { label, modelHint ->
                     onRequestNotificationPermission()
                     mcpSessionManager.generatePermanentConnector(label, modelHint)
                 },
                 onRefreshConnectors = { mcpSessionManager.refreshConnectorsFromBridge() },
+                onSelectDefaultConnector = { id -> mcpSessionManager.selectDefaultConnector(id) },
                 onRenameConnector = { id, newLabel -> mcpSessionManager.renameConnector(id, newLabel) },
                 onRotateConnector = { id ->
                     mcpSessionManager.rotateConnectorToken(id) { _, msg ->
@@ -525,12 +576,19 @@ fun BrowserScreen(
                 },
                 onTerminateConnector = { id ->
                     mcpSessionManager.terminateConnector(id)
-                    Toast.makeText(context, "AI Connector terminated immediately (401)", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "AI Connector terminated & removed (401)", Toast.LENGTH_SHORT).show()
                 },
-                onDeleteRevokedConnector = { id -> mcpSessionManager.deleteRevokedConnectorFromList(id) },
-                onToggleBridge = { enabled ->
-                    if (enabled) onRequestNotificationPermission()
-                    mcpSessionManager.toggleBridgeEnabled(enabled)
+                onAddCustomApi = { name, desc, host, auth, header, token, chats ->
+                    mcpSessionManager.addOrUpdateCustomApi(name, desc, host, auth, header, token, chats)
+                },
+                onToggleCustomApiChats = { id, enabled ->
+                    mcpSessionManager.toggleCustomApiUseInChats(id, enabled)
+                },
+                onDeleteCustomApi = { id ->
+                    mcpSessionManager.deleteCustomApi(id)
+                },
+                onTestCustomApi = { id, onResult ->
+                    mcpSessionManager.testCustomApi(id, onResult)
                 },
                 onEmergencyStop = { mcpSessionManager.emergencyStop() },
                 onCopyFormPrompt = {
@@ -540,7 +598,7 @@ fun BrowserScreen(
                             clipboard.setText(AnnotatedString(promptText))
                             Toast.makeText(
                                 context,
-                                "Form Prompt copied! Paste into Sarvam, ChatGPT, Claude, or Gemini.",
+                                "Form Prompt copied! Paste into Sarvam, ChatGPT, Claude, or Grok.",
                                 Toast.LENGTH_LONG
                             ).show()
                         }.onFailure { err ->
@@ -554,17 +612,32 @@ fun BrowserScreen(
                 },
                 onOpenAdvancedSettings = {
                     openSettingsAtAdvanced = true
+                    aiConnectorsReturnScreen = ActiveScreen.BROWSER
                     currentScreen = ActiveScreen.SETTINGS
                 },
-                onClose = { currentScreen = ActiveScreen.BROWSER }
+                onClose = {
+                    currentScreen = aiConnectorsReturnScreen
+                    aiConnectorsReturnScreen = ActiveScreen.BROWSER
+                }
             )
             return
         }
 
         ActiveScreen.SETTINGS -> {
+            val aiSubtitle = if (mcpState.liveConnectedCount > 0) {
+                "${mcpState.liveConnectedCount} Connected AI · ${mcpState.customApis.size} Custom APIs"
+            } else {
+                "MCP Bridge · Custom API · Sarvam · ChatGPT · Claude · Grok"
+            }
             SettingsScreen(
                 prefs = prefs,
                 openAdvancedOnLaunch = openSettingsAtAdvanced,
+                aiAutomationSubtitle = aiSubtitle,
+                onOpenAiAutomation = {
+                    openSettingsAtAdvanced = false
+                    aiConnectorsReturnScreen = ActiveScreen.SETTINGS
+                    currentScreen = ActiveScreen.AI_CONNECTORS
+                },
                 onThemeModeChange = { mode -> scope.launch { settings.setThemeMode(mode) } },
                 onForceDarkChange = { enabled ->
                     scope.launch { settings.setForceDarkWebPages(enabled) }
@@ -675,8 +748,16 @@ fun BrowserScreen(
             },
             onReloadOrStop = { tabManager.reloadOrStopActiveTab() },
             onOpenTabSwitcher = { showTabSwitcher = true },
+            onLongPressNewTab = {
+                tabManager.createNewTab(
+                    url = BrandConfig.HOME_URI,
+                    isIncognito = false,
+                    isDesktopMode = prefs.defaultDesktopMode
+                )
+                Toast.makeText(context, "Opened New Tab", Toast.LENGTH_SHORT).show()
+            },
             onOpenMenu = { showMenuSheet = true },
-            onOpenMcpStatus = { currentScreen = ActiveScreen.AI_CONNECTORS },
+            onOpenMcpStatus = { showQuickAiSheet = true },
             onOpenShieldAndMedia = { showShieldSheet = true },
             onShareCurrentUrl = { urlToShare ->
                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -820,6 +901,8 @@ fun BrowserScreen(
                                 activeWebView.scrollY > 0
                             }
                             (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
+                            activeWebView.onResume()
+                            activeWebView.resumeTimers()
                             addView(activeWebView)
                         }
                     },
@@ -838,6 +921,8 @@ fun BrowserScreen(
                             (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
                             swipeLayout.addView(activeWebView)
                         }
+                        activeWebView.onResume()
+                        activeWebView.resumeTimers()
                     },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -938,7 +1023,7 @@ fun BrowserScreen(
         }
     }
 
-    // Native WebView Long-Press Link / Image Context Menu
+    // Full 10-Item Quetta Long-Press Link / Image Context Menu
     val ctxMenu = pendingContextMenu
     if (ctxMenu != null) {
         ModalBottomSheet(
@@ -948,20 +1033,56 @@ fun BrowserScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
                     .padding(bottom = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = ctxMenu.url,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
-                HorizontalDivider()
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                        ) {
+                            Text(
+                                text = UrlUtils.extractDisplayHost(ctxMenu.url).take(1).uppercase().ifBlank { "W" },
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = ctxMenu.linkText.ifBlank { ctxMenu.linkLabel },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = ctxMenu.url,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
 
+                // 1. Open in new tab
                 ContextMenuRow(
                     icon = Icons.Default.OpenInNew,
                     label = "Open in new tab",
@@ -975,40 +1096,102 @@ fun BrowserScreen(
                         tabManager.dismissContextMenu()
                     }
                 )
+                // 2. Open in new tab in group
                 ContextMenuRow(
-                    icon = Icons.Default.VisibilityOff,
-                    label = "Open in Incognito tab",
+                    icon = Icons.Default.Layers,
+                    label = "Open in new tab in group",
                     onClick = {
+                        val groupLabel = activeTab.groupName ?: "Group ${tabsState.tabGroups.size + 1}"
+                        if (activeTab.groupName == null && !activeTab.isIncognito) {
+                            tabManager.assignTabsToGroup(setOf(activeTab.id), groupLabel)
+                        }
                         tabManager.createNewTab(
                             url = ctxMenu.url,
-                            isIncognito = true,
+                            isIncognito = false,
                             isDesktopMode = prefs.defaultDesktopMode,
-                            parentTabId = activeTab.id
+                            parentTabId = activeTab.id,
+                            groupName = groupLabel
                         )
                         tabManager.dismissContextMenu()
                     }
                 )
+                // 3. Open in New Private Tab (honors Biometric Vault Lock)
                 ContextMenuRow(
-                    icon = Icons.Default.ContentCopy,
-                    label = "Copy link address",
+                    icon = Icons.Default.VisibilityOff,
+                    label = "Open in New Private Tab",
+                    onClick = {
+                        val targetUrl = ctxMenu.url
+                        tabManager.dismissContextMenu()
+                        if (prefs.privacyLockEnabled && !isVaultUnlocked) {
+                            onRequestBiometricAuth(
+                                "Unlock Private Tabs",
+                                "Authenticate to open a Private Tab",
+                                {
+                                    isVaultUnlocked = true
+                                    tabManager.createNewTab(
+                                        url = targetUrl,
+                                        isIncognito = true,
+                                        isDesktopMode = prefs.defaultDesktopMode,
+                                        parentTabId = activeTab.id
+                                    )
+                                },
+                                { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }
+                            )
+                        } else {
+                            tabManager.createNewTab(
+                                url = targetUrl,
+                                isIncognito = true,
+                                isDesktopMode = prefs.defaultDesktopMode,
+                                parentTabId = activeTab.id
+                            )
+                        }
+                    }
+                )
+                // 4. Open in new window (independent top-level tab)
+                ContextMenuRow(
+                    icon = Icons.Default.Tab,
+                    label = "Open in new window",
+                    onClick = {
+                        tabManager.createNewTab(
+                            url = ctxMenu.url,
+                            isIncognito = activeTab.isIncognito,
+                            isDesktopMode = prefs.defaultDesktopMode,
+                            parentTabId = null
+                        )
+                        tabManager.dismissContextMenu()
+                    }
+                )
+                // 5. Preview page (in-app quick preview sheet)
+                ContextMenuRow(
+                    icon = Icons.Default.Launch,
+                    label = "Preview page",
+                    onClick = {
+                        previewPageUrl = ctxMenu.url
+                        tabManager.dismissContextMenu()
+                    }
+                )
+                // 6. Copy Link
+                ContextMenuRow(
+                    icon = Icons.Default.Link,
+                    label = "Copy Link",
                     onClick = {
                         clipboard.setText(AnnotatedString(ctxMenu.url))
                         Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
                         tabManager.dismissContextMenu()
                     }
                 )
+                // 7. Copy Text
                 ContextMenuRow(
-                    icon = Icons.Default.Share,
-                    label = "Share link",
+                    icon = Icons.Default.ContentCopy,
+                    label = "Copy Text",
                     onClick = {
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, ctxMenu.url)
-                        }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share link"))
+                        val txt = ctxMenu.linkText.ifBlank { ctxMenu.linkLabel }
+                        clipboard.setText(AnnotatedString(txt))
+                        Toast.makeText(context, "Link text copied", Toast.LENGTH_SHORT).show()
                         tabManager.dismissContextMenu()
                     }
                 )
+                // 8. Download link / image
                 ContextMenuRow(
                     icon = Icons.Default.Download,
                     label = if (ctxMenu.isImage) "Download image" else "Download link",
@@ -1029,6 +1212,254 @@ fun BrowserScreen(
                         }
                         tabManager.dismissContextMenu()
                     }
+                )
+                // 9. Share...
+                ContextMenuRow(
+                    icon = Icons.Default.Share,
+                    label = "Share...",
+                    onClick = {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, ctxMenu.url)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Share link"))
+                        tabManager.dismissContextMenu()
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                // 10. Block element... (per-host custom cosmetic AdBlock rule)
+                ContextMenuRow(
+                    icon = Icons.Default.Block,
+                    label = "Block element...",
+                    tint = Color(0xFFDC2626),
+                    onClick = {
+                        val escaped = ctxMenu.url.replace("'", "\\'")
+                        val selector = if (ctxMenu.isImage) {
+                            "img[src='$escaped'], a[href='$escaped']"
+                        } else {
+                            "a[href='$escaped']"
+                        }
+                        val updatedRulesJson = adBlockEngine.addCustomCosmeticRule(activeTab.url, selector)
+                        scope.launch { settings.saveCustomCosmeticRulesJson(updatedRulesJson) }
+                        tabManager.getActiveWebView()?.reload()
+                        Toast.makeText(context, "Element blocked on ${UrlUtils.extractDisplayHost(activeTab.url)}", Toast.LENGTH_SHORT).show()
+                        tabManager.dismissContextMenu()
+                    }
+                )
+            }
+        }
+    }
+
+    // Sparkles Quick AI Status Sheet (stays lightweight; Settings -> AI Automation holds setup)
+    if (showQuickAiSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showQuickAiSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            val isLive = mcpState.connectionState == McpConnectionState.CONNECTED ||
+                mcpState.connectionState == McpConnectionState.PAUSED_FOR_HUMAN
+            val liveModels = mcpState.connectors.filter { it.hasConnectedLive }
+            val activeModel = mcpState.activeDefaultConnector
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .padding(bottom = 26.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (isLive) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Quick AI Status",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = when {
+                                mcpState.connectionState == McpConnectionState.PAUSED_FOR_HUMAN -> "Paused for manual confirmation"
+                                isLive -> "Bridge Live • Active Page: ${activeTab.title.ifBlank { UrlUtils.extractDisplayHost(activeTab.url) }}"
+                                mcpState.connectionState == McpConnectionState.CONNECTING -> "Connecting to Bridge..."
+                                else -> "Bridge Standby • ${liveModels.size} Connected AI"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isLive) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Text(
+                            text = "Default Active AI",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (liveModels.isEmpty()) {
+                            Text(
+                                text = "No AI connected yet. Open Settings -> AI Automation to test your Bridge and link Sarvam AI, ChatGPT, Claude, or Grok.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            liveModels.forEach { model ->
+                                val selected = activeModel?.id == model.id
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { mcpSessionManager.selectDefaultConnector(model.id) }
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (selected) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = if (selected) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "${model.label} (${model.modelHint})",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (mcpState.isSessionActive) {
+                        Button(
+                            onClick = { mcpSessionManager.emergencyStop() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("STOP AI")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                onRequestNotificationPermission()
+                                mcpSessionManager.testAndConnectBridge(null)
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.CloudDone, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Connect Bridge")
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            showQuickAiSheet = false
+                            currentScreen = ActiveScreen.AI_CONNECTORS
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("AI Automation")
+                    }
+                }
+            }
+        }
+    }
+
+    // In-App Preview Page Sheet (from Long-Press "Preview page")
+    val previewUrl = previewPageUrl
+    if (previewUrl != null) {
+        ModalBottomSheet(
+            onDismissRequest = { previewPageUrl = null },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(520.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Preview Page",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = UrlUtils.extractDisplayHost(previewUrl),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            tabManager.createNewTab(
+                                url = previewUrl,
+                                isIncognito = activeTab.isIncognito,
+                                isDesktopMode = prefs.defaultDesktopMode,
+                                parentTabId = activeTab.id
+                            )
+                            previewPageUrl = null
+                        }
+                    ) {
+                        Text("Open Tab")
+                    }
+                    IconButton(onClick = { previewPageUrl = null }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close preview")
+                    }
+                }
+                HorizontalDivider()
+                val previewWebView = remember(previewUrl) {
+                    WebView(context).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        webViewClient = WebViewClient()
+                        loadUrl(previewUrl)
+                    }
+                }
+                DisposableEffect(previewUrl) {
+                    onDispose {
+                        runCatching {
+                            previewWebView.stopLoading()
+                            previewWebView.loadUrl("about:blank")
+                            (previewWebView.parent as? ViewGroup)?.removeView(previewWebView)
+                            previewWebView.destroy()
+                        }
+                    }
+                }
+                AndroidView(
+                    factory = { previewWebView },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
                 )
             }
         }
@@ -1391,6 +1822,7 @@ fun BrowserScreen(
 private fun ContextMenuRow(
     icon: ImageVector,
     label: String,
+    tint: Color = MaterialTheme.colorScheme.primary,
     onClick: () -> Unit
 ) {
     Row(
@@ -1403,7 +1835,7 @@ private fun ContextMenuRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
+            tint = tint,
             modifier = Modifier.size(20.dp)
         )
         Spacer(modifier = Modifier.width(14.dp))

@@ -1,19 +1,23 @@
 (function () {
-  if (window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.version === '1.2.0') return;
+  if (window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.version === '1.3.0') return;
 
   const STYLE_ID = 'navai-bridge-styles';
+  const HUD_ID = 'navai-ai-hud';
+  const CURSOR_ID = 'navai-ai-cursor';
   const ACTIVE_CLASS = 'navai-active-highlight';
   const PAUSE_CLASS = 'navai-human-pause-highlight';
 
   const FINAL_ACTION_REGEX =
-    /(final\s*submit|submit\s*application|submit\s*form|\bsubmit\b|pay\b|pay\s*now|payment|proceed\s*to\s*pay|make\s*payment|lock\s*application|\bfinal\b|verify\s*otp|delete\s*application|भुगतान|अंतिम\s*सबमिट|सबमिट|लॉक)/i;
+    /(final\s*submit|submit\s*application|submit\s*form|\bsubmit\b|pay\b|pay\s*now|payment|proceed\s*to\s*pay|make\s*payment|lock\s*application|\bfinal\b|verify\s*otp|delete\s*application|place\s*order|checkout|confirm\s*purchase|भुगतान|अंतिम\s*सबमिट|सबमिट|लॉक)/i;
   const SAFE_NEXT_REGEX =
-    /(save\s*(&|and)\s*next|save\s*(&|and)\s*continue|\bnext\b|\bcontinue\b|next\s*step|next\s*page|proceed\s*to\s*step|आगे\s*बढ़ें|अगला)/i;
+    /(save\s*(&|and)\s*next|save\s*(&|and)\s*continue|\bnext\b|\bcontinue\b|next\s*step|next\s*page|proceed\s*to\s*step|search|find|explore|read\s*more|आगे\s*बढ़ें|अगला)/i;
   const OTP_OR_PIN_REGEX = /(otp|one[-_ ]?time|mpin|tpin|(?:^|[^a-z])pin(?:$|[^a-z])|cvv|cvc|card.?num|upi.?id|vpa)/i;
   const CAPTCHA_REGEX = /(captcha|security\s*code|verification\s*code|word\s*verification|कैप्चा)/i;
 
   const ASSISTANT_GUIDANCE =
-    'Use browser_fill_page_batch or browser_execute_page_workflow to fill all safe fields in one call. Continue across multi-page forms automatically, and ALWAYS pause via browser_request_human_permission before CAPTCHA, OTP, file/photo upload, or Final Submit.';
+    'Inspect ANY webpage with browser_get_screen_state (search engines, articles, portals, web apps, forms). Use browser_fill_page_batch, browser_click_element, browser_scroll_and_read, or browser_execute_page_workflow — each draws a live Cyan AI arrow + HUD on screen. ALWAYS pause via browser_request_human_permission before CAPTCHA, OTP, password, file upload, payment, or Final Submit.';
+
+  let hudTimer = null;
 
   function ensureStyles(doc) {
     if (!doc || doc.getElementById(STYLE_ID)) return;
@@ -23,8 +27,8 @@
       .${ACTIVE_CLASS} {
         outline: 3px solid #00D4FF !important;
         outline-offset: 2px !important;
-        box-shadow: 0 0 0 4px rgba(0, 212, 255, 0.28) !important;
-        transition: outline 150ms ease, box-shadow 150ms ease !important;
+        box-shadow: 0 0 0 5px rgba(0, 212, 255, 0.28) !important;
+        transition: outline 160ms ease, box-shadow 160ms ease !important;
       }
       @keyframes navaiPulseGreen {
         0%, 100% { box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.38); }
@@ -35,8 +39,90 @@
         outline-offset: 2px !important;
         animation: navaiPulseGreen 1.15s ease-in-out infinite !important;
       }
+      #${HUD_ID} {
+        position: fixed;
+        top: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 2147483647;
+        pointer-events: none;
+        display: none;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 14px;
+        border-radius: 999px;
+        background: rgba(7, 26, 38, 0.94);
+        border: 1.5px solid rgba(0, 212, 255, 0.75);
+        color: #E0F7FF;
+        font: 600 12px/1.3 system-ui, -apple-system, sans-serif;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+        max-width: 88vw;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #${CURSOR_ID} {
+        position: fixed;
+        z-index: 2147483646;
+        pointer-events: none;
+        display: none;
+        width: 30px;
+        height: 30px;
+        filter: drop-shadow(0 4px 10px rgba(0, 212, 255, 0.65));
+        transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease;
+      }
     `;
     (doc.head || doc.documentElement).appendChild(style);
+  }
+
+  function ensureVisualOverlayElements() {
+    ensureStyles(document);
+    let hud = document.getElementById(HUD_ID);
+    if (!hud && (document.body || document.documentElement)) {
+      hud = document.createElement('div');
+      hud.id = HUD_ID;
+      hud.setAttribute('aria-hidden', 'true');
+      (document.body || document.documentElement).appendChild(hud);
+    }
+
+    let cursor = document.getElementById(CURSOR_ID);
+    if (!cursor && (document.body || document.documentElement)) {
+      cursor = document.createElement('div');
+      cursor.id = CURSOR_ID;
+      cursor.setAttribute('aria-hidden', 'true');
+      cursor.innerHTML =
+        '<svg viewBox="0 0 28 28" width="28" height="28" fill="none">' +
+        '<path d="M4 3L23 12.2L14.3 15.1L11.4 23.8L4 3Z" fill="#00D4FF" stroke="#071A26" stroke-width="2" stroke-linejoin="round"/>' +
+        '</svg>';
+      (document.body || document.documentElement).appendChild(cursor);
+    }
+    return { hud, cursor };
+  }
+
+  function showVisualHud(labelText, targetEl) {
+    try {
+      const { hud, cursor } = ensureVisualOverlayElements();
+      if (hud && labelText) {
+        hud.textContent = `NavAI • ${String(labelText).slice(0, 72)}`;
+        hud.style.display = 'flex';
+      }
+      if (cursor && targetEl && typeof targetEl.getBoundingClientRect === 'function') {
+        const rect = targetEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const cx = Math.min(Math.max(8, Math.round(rect.left + Math.min(rect.width * 0.65, 90))), window.innerWidth - 36);
+          const cy = Math.min(Math.max(8, Math.round(rect.top + Math.min(rect.height * 0.5, 24))), window.innerHeight - 36);
+          cursor.style.display = 'block';
+          cursor.style.transform = `translate3d(${cx}px, ${cy}px, 0) scale(1)`;
+        }
+      } else if (cursor) {
+        cursor.style.display = 'none';
+      }
+      if (hudTimer) clearTimeout(hudTimer);
+      hudTimer = setTimeout(() => {
+        if (hud) hud.style.display = 'none';
+        if (cursor) cursor.style.display = 'none';
+      }, 4500);
+    } catch (_) {}
   }
 
   function getAccessibleDocuments() {
@@ -100,8 +186,9 @@
     }
 
     if (el.placeholder && el.placeholder.trim()) return el.placeholder.trim();
-    if (el.tagName === 'BUTTON' || el.tagName === 'A' || el.getAttribute('role') === 'button') {
-      const txt = (el.textContent || el.value || '').trim().replace(/\s+/g, ' ');
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    if (el.tagName === 'BUTTON' || el.tagName === 'A' || role === 'button' || role === 'link' || role === 'tab' || role === 'menuitem') {
+      const txt = (el.textContent || el.value || el.title || '').trim().replace(/\s+/g, ' ');
       if (txt) return txt;
     }
     return (el.name || el.id || el.type || el.tagName).toString();
@@ -129,6 +216,9 @@
   }
 
   function isFinalSubmitElement(el, label) {
+    if (el.tagName.toLowerCase() === 'a' && el.hasAttribute('href') && !/javascript:/i.test(el.getAttribute('href') || '')) {
+      return FINAL_ACTION_REGEX.test(label);
+    }
     const type = (el.getAttribute('type') || '').toLowerCase();
     const descriptor = `${label} ${el.value || ''} ${el.id || ''} ${el.name || ''} ${el.textContent || ''}`.trim();
     if (FINAL_ACTION_REGEX.test(descriptor)) return true;
@@ -155,10 +245,14 @@
         el.classList.remove(ACTIVE_CLASS, PAUSE_CLASS);
       });
     });
+    const hud = document.getElementById(HUD_ID);
+    if (hud) hud.style.display = 'none';
+    const cursor = document.getElementById(CURSOR_ID);
+    if (cursor) cursor.style.display = 'none';
     return { ok: true };
   }
 
-  function highlightElement(el, mode) {
+  function highlightElement(el, mode, hudLabel) {
     if (!el) return;
     const doc = el.ownerDocument || document;
     ensureStyles(doc);
@@ -170,6 +264,11 @@
       try {
         el.scrollIntoView();
       } catch (__) {}
+    }
+    if (mode !== 'pause') {
+      showVisualHud(hudLabel || extractLabel(el), el);
+    } else {
+      showVisualHud(`Manual review: ${hudLabel || extractLabel(el)}`, el);
     }
   }
 
@@ -189,6 +288,10 @@
   }
 
   function setNativeValue(el, value) {
+    if (el.isContentEditable) {
+      el.textContent = String(value || '');
+      return;
+    }
     const win = el.ownerDocument?.defaultView || window;
     const proto =
       el.tagName === 'TEXTAREA'
@@ -242,19 +345,21 @@
         parts.push(t);
       }
     });
-    return parts.slice(0, 3).join(' · ');
+    return parts.slice(0, 4).join(' · ');
   }
 
   function getScreenState(options) {
     const includeButtons = options?.includeButtons !== false;
-    const maxTextChars = Math.min(Math.max(Number(options?.maxTextChars) || 1600, 300), 4000);
+    const maxTextChars = Math.min(Math.max(Number(options?.maxTextChars) || 2000, 300), 4500);
     const docs = getAccessibleDocuments();
     let counter = 0;
+    let navLinksIncluded = 0;
+    const MAX_NAV_LINKS = 70;
     const fields = [];
     const buttons = [];
     const selector = includeButtons
-      ? 'input, select, textarea, button, a[role="button"], a.btn, input[type="button"], input[type="submit"], [role="combobox"], [role="radio"], [role="checkbox"]'
-      : 'input, select, textarea, [role="combobox"], [role="radio"], [role="checkbox"]';
+      ? 'input, select, textarea, [contenteditable="true"], button, a[href], a[role="button"], input[type="button"], input[type="submit"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="combobox"], [role="radio"], [role="checkbox"]'
+      : 'input, select, textarea, [contenteditable="true"], [role="combobox"], [role="radio"], [role="checkbox"]';
 
     docs.forEach((doc) => {
       doc.querySelectorAll('[data-navai-id]').forEach((oldEl) => {
@@ -265,15 +370,33 @@
     docs.forEach((doc, frameIndex) => {
       doc.querySelectorAll(selector).forEach((el) => {
         if (!isElementVisible(el)) return;
+
+        const tag = el.tagName.toLowerCase();
+        const role = (el.getAttribute('role') || '').toLowerCase();
+        const type = (el.getAttribute('type') || role || tag).toLowerCase();
+        const isAnchor = tag === 'a' && el.hasAttribute('href') && role !== 'button' && !el.classList.contains('btn');
+        const label = extractLabel(el).slice(0, 120);
+
+        if (isAnchor) {
+          if (!label || label.length < 2) return;
+          if (navLinksIncluded >= MAX_NAV_LINKS) return;
+          navLinksIncluded += 1;
+        }
+
         counter += 1;
         const navaiId = `n_${counter}`;
         el.setAttribute('data-navai-id', navaiId);
 
-        const tag = el.tagName.toLowerCase();
-        const type = (el.getAttribute('type') || el.getAttribute('role') || tag).toLowerCase();
-        const label = extractLabel(el).slice(0, 120);
         const restriction = classifyManualRestriction(el, label);
-        const isButtonLike = tag === 'button' || tag === 'a' || type === 'button' || type === 'submit';
+        const isButtonLike =
+          tag === 'button' ||
+          tag === 'a' ||
+          type === 'button' ||
+          type === 'submit' ||
+          role === 'button' ||
+          role === 'link' ||
+          role === 'tab' ||
+          role === 'menuitem';
 
         const entry = {
           navaiId,
@@ -293,6 +416,10 @@
         if (isButtonLike) {
           entry.isFinalSubmit = isFinalSubmitElement(el, label);
           entry.isSafeNext = SAFE_NEXT_REGEX.test(label) && !entry.isFinalSubmit;
+          if (tag === 'a' && el.getAttribute('href')) {
+            entry.isNavigationLink = true;
+            entry.href = String(el.getAttribute('href')).slice(0, 140);
+          }
           buttons.push(entry);
         } else if (tag === 'select') {
           entry.options = Array.from(el.options || [])
@@ -309,7 +436,7 @@
           fields.push(entry);
         } else {
           if (!restriction.manualOnly && type !== 'password') {
-            entry.currentValue = String(el.value || '').slice(0, 120);
+            entry.currentValue = String(el.isContentEditable ? el.textContent || '' : el.value || '').slice(0, 120);
           }
           fields.push(entry);
         }
@@ -322,7 +449,7 @@
 
     return {
       ok: true,
-      version: '1.2.0',
+      version: '1.3.0',
       url: window.location.href,
       title: document.title,
       readyState: document.readyState,
@@ -361,7 +488,7 @@
       const label = extractLabel(el);
       const restriction = classifyManualRestriction(el, label);
       if (restriction.manualOnly) {
-        highlightElement(el, 'pause');
+        highlightElement(el, 'pause', label);
         pauseRequested = {
           reason: restriction.manualReason,
           targetNavaiId: navaiId,
@@ -383,7 +510,7 @@
         continue;
       }
 
-      highlightElement(el, 'active');
+      highlightElement(el, 'active', `Filling ${label}`);
 
       if (tag === 'select') {
         const target = String(rawValue || '').trim();
@@ -471,7 +598,7 @@
       }
 
       const beforeSelects = snapshotAllSelects();
-      highlightElement(el, 'active');
+      highlightElement(el, 'active', `Selecting ${(matched.textContent || '').trim()}`);
       setNativeValue(el, matched.value);
       matched.selected = true;
       dispatchHumanEvents(el);
@@ -551,7 +678,7 @@
     const type = (el.getAttribute('type') || '').toLowerCase();
 
     if (type === 'file') {
-      highlightElement(el, 'pause');
+      highlightElement(el, 'pause', label);
       return {
         ok: true,
         clicked: false,
@@ -566,7 +693,7 @@
     }
 
     if (isFinalSubmitElement(el, label)) {
-      highlightElement(el, 'pause');
+      highlightElement(el, 'pause', label);
       return {
         ok: true,
         clicked: false,
@@ -580,7 +707,7 @@
       };
     }
 
-    highlightElement(el, 'active');
+    highlightElement(el, 'active', `Clicking ${label}`);
     el.click();
     return { ok: true, clicked: true, navaiId, label };
   }
@@ -642,20 +769,24 @@
       case 'element':
         if (navaiId) {
           const el = findElementByNavaiId(navaiId);
-          if (el) highlightElement(el, 'active');
+          if (el) highlightElement(el, 'active', `Reading ${extractLabel(el)}`);
         }
         break;
       case 'down':
         window.scrollBy({ top: amountPx, behavior: 'smooth' });
+        showVisualHud('Scrolling down & reading page', null);
         break;
       case 'up':
         window.scrollBy({ top: -amountPx, behavior: 'smooth' });
+        showVisualHud('Scrolling up', null);
         break;
       case 'top':
         window.scrollTo({ top: 0, behavior: 'smooth' });
+        showVisualHud('Scrolling to top', null);
         break;
       case 'bottom':
         window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+        showVisualHud('Scrolling to bottom', null);
         break;
       default:
         break;
@@ -670,21 +801,24 @@
       title: document.title,
       stepHeading: detectStepHeading(),
       scrollY: Math.round(window.scrollY),
-      textSummary: rawText.slice(0, 2000),
+      textSummary: rawText.slice(0, 2200),
       validationErrors: collectValidationErrors(),
       referenceNumbers: Array.from(new Set(refMatches)).slice(0, 5),
     };
   }
 
-  function highlightForHuman(navaiId) {
-    if (!navaiId) return { ok: true };
+  function highlightForHuman(navaiId, message) {
+    if (!navaiId) {
+      if (message) showVisualHud(message, null);
+      return { ok: true };
+    }
     const el = findElementByNavaiId(navaiId);
-    if (el) highlightElement(el, 'pause');
+    if (el) highlightElement(el, 'pause', message || extractLabel(el));
     return { ok: Boolean(el) };
   }
 
   window.__NAVAI_DOM_BRIDGE__ = {
-    version: '1.2.0',
+    version: '1.3.0',
     getScreenState,
     getFormSnapshot: getScreenState,
     fillPageBatch: fillFields,

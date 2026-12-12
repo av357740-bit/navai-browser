@@ -62,8 +62,11 @@ data class BrowserPreferences(
     val mcpDeviceId: String = "",
     val mcpDeviceSecret: String = "",
     val mcpConnectorsJson: String = "[]",
+    val mcpDefaultConnectorId: String = "",
+    val mcpCustomApisJson: String = "[]",
     val mcpBridgeEnabled: Boolean = false,
     val customBlockedDomains: Set<String> = emptySet(),
+    val customCosmeticRulesJson: String = "{}",
     val adBlockEnabled: Boolean = true,
     val adBlockPausedSites: Set<String> = emptySet(),
     val backgroundVideoAudioEnabled: Boolean = false,
@@ -101,8 +104,11 @@ class BrowserSettings(private val context: Context) {
         val MCP_DEVICE_ID = stringPreferencesKey("mcp_device_id")
         val MCP_DEVICE_SECRET = stringPreferencesKey("mcp_device_secret")
         val MCP_CONNECTORS_JSON = stringPreferencesKey("mcp_connectors_json")
+        val MCP_DEFAULT_CONNECTOR_ID = stringPreferencesKey("mcp_default_connector_id")
+        val MCP_CUSTOM_APIS_JSON = stringPreferencesKey("mcp_custom_apis_json")
         val MCP_BRIDGE_ENABLED = booleanPreferencesKey("mcp_bridge_enabled")
         val CUSTOM_BLOCKED_DOMAINS = stringSetPreferencesKey("custom_blocked_domains")
+        val CUSTOM_COSMETIC_RULES_JSON = stringPreferencesKey("custom_cosmetic_rules_json")
         val ADBLOCK_ENABLED = booleanPreferencesKey("adblock_enabled")
         val ADBLOCK_PAUSED_SITES = stringSetPreferencesKey("adblock_paused_sites")
         val BACKGROUND_VIDEO_AUDIO = booleanPreferencesKey("background_video_audio")
@@ -137,8 +143,11 @@ class BrowserSettings(private val context: Context) {
                 mcpDeviceId = prefs[Keys.MCP_DEVICE_ID].orEmpty(),
                 mcpDeviceSecret = prefs[Keys.MCP_DEVICE_SECRET].orEmpty(),
                 mcpConnectorsJson = prefs[Keys.MCP_CONNECTORS_JSON] ?: "[]",
+                mcpDefaultConnectorId = prefs[Keys.MCP_DEFAULT_CONNECTOR_ID].orEmpty(),
+                mcpCustomApisJson = prefs[Keys.MCP_CUSTOM_APIS_JSON] ?: "[]",
                 mcpBridgeEnabled = prefs[Keys.MCP_BRIDGE_ENABLED] ?: false,
                 customBlockedDomains = prefs[Keys.CUSTOM_BLOCKED_DOMAINS].orEmpty(),
+                customCosmeticRulesJson = prefs[Keys.CUSTOM_COSMETIC_RULES_JSON] ?: "{}",
                 adBlockEnabled = prefs[Keys.ADBLOCK_ENABLED] ?: true,
                 adBlockPausedSites = prefs[Keys.ADBLOCK_PAUSED_SITES].orEmpty(),
                 backgroundVideoAudioEnabled = prefs[Keys.BACKGROUND_VIDEO_AUDIO] ?: false,
@@ -194,6 +203,18 @@ class BrowserSettings(private val context: Context) {
 
     suspend fun saveMcpConnectorsJson(json: String) {
         context.browserSettingsDataStore.edit { it[Keys.MCP_CONNECTORS_JSON] = json }
+    }
+
+    suspend fun setMcpDefaultConnectorId(connectorId: String) {
+        context.browserSettingsDataStore.edit { it[Keys.MCP_DEFAULT_CONNECTOR_ID] = connectorId.trim() }
+    }
+
+    suspend fun saveMcpCustomApisJson(json: String) {
+        context.browserSettingsDataStore.edit { it[Keys.MCP_CUSTOM_APIS_JSON] = json }
+    }
+
+    suspend fun saveCustomCosmeticRulesJson(json: String) {
+        context.browserSettingsDataStore.edit { it[Keys.CUSTOM_COSMETIC_RULES_JSON] = json }
     }
 
     suspend fun setMcpBridgeEnabled(enabled: Boolean) {

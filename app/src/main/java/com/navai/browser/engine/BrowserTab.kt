@@ -31,7 +31,8 @@ data class LinkContextMenuRequest(
     val tabId: String,
     val url: String,
     val isImage: Boolean = false,
-    val linkLabel: String = ""
+    val linkLabel: String = "",
+    val linkText: String = ""
 )
 
 /**

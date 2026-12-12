@@ -86,12 +86,14 @@ class AdBlockInterceptor(
         val host = AdBlockEngine.extractHost(url)
         if (host != null && AdBlockEngine.isSafeGovernmentDomain(host)) return
 
-        val css = cosmeticCss
+        val customSiteCss = engine.getCosmeticCssForPage(url)
+        val css = listOf(cosmeticCss, customSiteCss).filter { it.isNotBlank() }.joinToString("\n")
         if (css.isBlank()) return
         val quotedCss = JSONObject.quote(css)
         val js = """
             (function() {
-              if (document.getElementById('navai-adblock-cosmetic')) return;
+              var existing = document.getElementById('navai-adblock-cosmetic');
+              if (existing) { existing.textContent = $quotedCss; return; }
               var st = document.createElement('style');
               st.id = 'navai-adblock-cosmetic';
               st.textContent = $quotedCss;

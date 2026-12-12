@@ -37,7 +37,7 @@ class DomBridgeController(
     suspend fun ensureBridgeInjected(webView: WebView): Boolean = withContext(Dispatchers.Main) {
         val check = evalJsRaw(
             webView,
-            "(function(){ return Boolean(window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.version === '1.2.0'); })()"
+            "(function(){ return Boolean(window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.version === '1.3.0'); })()"
         )
         if (check == "true") return@withContext true
 
@@ -199,7 +199,8 @@ class DomBridgeController(
     suspend fun highlightForHuman(webView: WebView, id: String?, message: String) {
         if (!ensureBridgeInjected(webView)) return
         val idArg = if (id.isNullOrBlank()) "null" else JSONObject.quote(id)
-        evalJsRaw(webView, "window.__NAVAI_DOM_BRIDGE__.highlightForHuman($idArg)")
+        val msgArg = JSONObject.quote(message)
+        evalJsRaw(webView, "window.__NAVAI_DOM_BRIDGE__.highlightForHuman($idArg, $msgArg)")
     }
 
     suspend fun clearAllHighlights(webView: WebView?) {

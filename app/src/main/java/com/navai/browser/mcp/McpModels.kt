@@ -141,12 +141,136 @@ data class SavedAiConnector(
     }
 }
 
+enum class CustomApiAuthMethod(val label: String) {
+    BEARER("Bearer Token"),
+    BASIC_AUTH("Basic Authentication Header"),
+    CUSTOM_HEADER("Custom Header")
+}
+
 /**
- * Zero-PII UI state for NextGenEra-style AI Connectors & Live MCP overlays.
+ * Local Zero-PII Custom API profile (Sarvam AI, OpenAI-compatible, Anthropic-compatible, Grok, Custom HTTPS).
+ * Token is XOR-obfuscated with per-device salt so raw keys are never persisted in plain text and never re-shown.
+ */
+data class CustomApiProfile(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val apiHost: String,
+    val authMethod: CustomApiAuthMethod = CustomApiAuthMethod.BEARER,
+    val headerName: String = "Authorization",
+    val obfuscatedToken: String = "",
+    val tokenPreview: String = "",
+    val useInMyChats: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("description", description)
+        put("apiHost", apiHost)
+        put("authMethod", authMethod.name)
+        put("headerName", headerName)
+        put("obfuscatedToken", obfuscatedToken)
+        put("tokenPreview", tokenPreview)
+        put("useInMyChats", useInMyChats)
+        put("createdAt", createdAt)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): CustomApiProfile = CustomApiProfile(
+            id = obj.optString("id"),
+            name = obj.optString("name", "Custom API"),
+            description = obj.optString("description", ""),
+            apiHost = obj.optString("apiHost", ""),
+            authMethod = CustomApiAuthMethod.entries.firstOrNull {
+                it.name == obj.optString("authMethod")
+            } ?: CustomApiAuthMethod.BEARER,
+            headerName = obj.optString("headerName", "Authorization"),
+            obfuscatedToken = obj.optString("obfuscatedToken", ""),
+            tokenPreview = obj.optString("tokenPreview", "••••••••"),
+            useInMyChats = obj.optBoolean("useInMyChats", true),
+            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+        )
+
+        fun encodeList(list: List<CustomApiProfile>): String {
+            val arr = JSONArray()
+            for (item in list) arr.put(item.toJson())
+            return arr.toString()
+        }
+
+        fun decodeList(raw: String): List<CustomApiProfile> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                val out = ArrayList<CustomApiProfile>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val parsed = fromJson(obj)
+                    if (parsed.id.isNotBlank() && parsed.apiHost.isNotBlank()) out.add(parsed)
+                }
+                out
+            }.getOrDefault(emptyList())
+        }
+
+        fun maskTokenPreview(rawToken: String): String {
+            val clean = rawToken.trim()
+            if (clean.length <= 8) return "••••••••"
+            return "${clean.take(4)}••••••••${clean.takeLast(4)}"
+        }
+
+        fun obfuscateToken(rawToken: String, salt: String): String {
+            val bytes = rawToken.trim().toByteArray(Charsets.UTF_8)
+            val key = salt.ifBlank { "navai_zero_pii_v130" }.toByteArray(Charsets.UTF_8)
+            val xored = ByteArray(bytes.size) { i ->
+                (bytes[i].toInt() xor key[i % key.size].toInt()).toByte()
+            }
+            return xored.joinToString("") { "%02x".format(it) }
+        }
+
+        fun deobfuscateToken(obfuscatedHex: String, salt: String): String {
+            val clean = obfuscatedHex.trim()
+            if (clean.length < 2 || clean.length % 2 != 0) return ""
+            return runCatching {
+                val key = salt.ifBlank { "navai_zero_pii_v130" }.toByteArray(Charsets.UTF_8)
+                val out = ByteArray(clean.length / 2) { i ->
+                    val byteVal = clean.substring(i * 2, i * 2 + 2).toInt(16)
+                    (byteVal xor key[i % key.size].toInt()).toByte()
+                }
+                String(out, Charsets.UTF_8)
+            }.getOrDefault("")
+        }
+
+        fun normalizeAndValidateHttpsHost(rawHost: String): Result<String> {
+            val clean = rawHost.trim()
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .substringBefore("/")
+                .lowercase()
+            if (clean.isBlank() || clean.contains(" ") || !clean.contains(".")) {
+                return Result.failure(IllegalArgumentException("Enter a valid public HTTPS host (e.g. api.sarvam.ai or *.example.com)."))
+            }
+            val bare = clean.removePrefix("*.")
+            if (bare == "localhost" || bare.startsWith("127.") || bare.startsWith("10.") || bare.startsWith("192.168.")) {
+                return Result.failure(IllegalArgumentException("Public HTTPS host only (private/localhost hosts not allowed here)."))
+            }
+            return Result.success(clean)
+        }
+    }
+}
+
+data class BridgePingResult(
+    val ok: Boolean,
+    val version: String,
+    val online: Boolean,
+    val message: String
+)
+
+/**
+ * Zero-PII UI state for AI Automation, Custom APIs, Permanent Connectors & Live MCP overlays.
  */
 data class McpSessionUiState(
     val connectionState: McpConnectionState = McpConnectionState.DISCONNECTED,
-    val bridgeEnabled: Boolean = true,
+    val bridgeEnabled: Boolean = false,
     val deviceId: String = "",
     val relayBaseUrl: String = "",
     val pairingCode: String = "",
@@ -161,6 +285,11 @@ data class McpSessionUiState(
     val zeroMcpStatus: String? = null,
     val isZeroMcpRunning: Boolean = false,
     val connectors: List<SavedAiConnector> = emptyList(),
+    val defaultConnectorId: String = "",
+    val customApis: List<CustomApiProfile> = emptyList(),
+    val bridgeReachable: Boolean? = null,
+    val isTestingBridge: Boolean = false,
+    val bridgeTestMessage: String? = null,
     val latestGeneratedConnector: SavedAiConnector? = null,
     val isGeneratingConnector: Boolean = false,
     val dailyQuotaUsed: Int = 0,
@@ -174,13 +303,20 @@ data class McpSessionUiState(
 
     val activeConnectorsCount: Int
         get() = connectors.count { it.isActive }
+
+    val liveConnectedCount: Int
+        get() = connectors.count { it.hasConnectedLive }
+
+    val activeDefaultConnector: SavedAiConnector?
+        get() = connectors.firstOrNull { it.id == defaultConnectorId && it.hasConnectedLive }
+            ?: connectors.firstOrNull { it.hasConnectedLive }
 }
 
 /**
  * Unified 10-Tool Multi-Page Browser Automation Toolkit shared across:
  * - Cloudflare Zero-Firebase SQLite Bridge (MCP JSON-RPC 2.0 + Sarvam Custom REST API)
  * - Backup Stateless Node.js Relay
- * - Android DOM Bridge (navai_dom_bridge.js v1.2.0)
+ * - Android DOM Bridge (navai_dom_bridge.js v1.3.0)
  */
 object McpToolNames {
     const val GET_SCREEN_STATE = "browser_get_screen_state"

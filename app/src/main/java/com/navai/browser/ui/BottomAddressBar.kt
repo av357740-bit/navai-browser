@@ -3,8 +3,11 @@ package com.navai.browser.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,8 +65,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -90,6 +95,7 @@ import com.navai.browser.ui.theme.NavIncognitoBg
  * - Left-corner clickable Search Engine Switcher dropdown (Google, DuckDuckGo, Brave, Bing, Ecosia, Yahoo, Yandex).
  * - System status/nav bar padding applied INSIDE Surface so status bar seamlessly matches Cyan-Sky-Blue.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BottomAddressBar(
     tab: BrowserTab,
@@ -103,6 +109,7 @@ fun BottomAddressBar(
     onSubmitInput: (String) -> Unit,
     onReloadOrStop: () -> Unit,
     onOpenTabSwitcher: () -> Unit,
+    onLongPressNewTab: () -> Unit = {},
     onOpenMenu: () -> Unit,
     onOpenMcpStatus: () -> Unit,
     onOpenShieldAndMedia: () -> Unit = {},
@@ -130,6 +137,7 @@ fun BottomAddressBar(
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val clipboardManager = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
 
     LaunchedEffect(tab.id) {
         isEditing = false
@@ -454,23 +462,28 @@ fun BottomAddressBar(
                         )
                     }
 
-                    // Tab count square badge
-                    Surface(
-                        onClick = onOpenTabSwitcher,
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Transparent,
-                        border = BorderStroke(1.75.dp, contentTint),
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (tabCount > 99) "∞" else tabCount.toString(),
-                                color = contentTint,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
+                    // Tab count square badge: Tap opens Tab Switcher, Long-Press immediately opens a New Tab
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.75.dp, contentTint, RoundedCornerShape(8.dp))
+                            .combinedClickable(
+                                onClick = onOpenTabSwitcher,
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onLongPressNewTab()
+                                }
                             )
-                        }
+                    ) {
+                        Text(
+                            text = if (tabCount > 99) "∞" else tabCount.toString(),
+                            color = contentTint,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
 
                     // 3-dot Menu
@@ -544,21 +557,7 @@ fun SearchEngineSelectorBadge(
                 .clickable { onExpandedChange(true) }
                 .padding(horizontal = 3.dp, vertical = 2.dp)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(Color(searchEngine.badgeColorHex))
-            ) {
-                Text(
-                    text = searchEngine.shortCode,
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-            }
+            SearchEngineLogo(engine = searchEngine, size = 22.dp)
             Icon(
                 imageVector = Icons.Default.ArrowDropDown,
                 contentDescription = "Switch search engine",
@@ -574,20 +573,7 @@ fun SearchEngineSelectorBadge(
             SearchEngine.entries.forEach { engine ->
                 DropdownMenuItem(
                     leadingIcon = {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(Color(engine.badgeColorHex))
-                        ) {
-                            Text(
-                                text = engine.shortCode,
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        SearchEngineLogo(engine = engine, size = 24.dp)
                     },
                     text = {
                         Text(

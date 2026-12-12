@@ -81,6 +81,37 @@ class McpRelayClient(
         openSocket(wsUrl)
     }
 
+    suspend fun pingBridge(
+        bridgeBaseUrl: String,
+        deviceId: String,
+        deviceSecret: String
+    ): Result<BridgePingResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val origin = McpProtocolHelper.normalizeHttpBaseUrl(bridgeBaseUrl)
+            val req = Request.Builder()
+                .url("$origin/api/device/ping")
+                .header("X-Device-Id", deviceId)
+                .header("X-Device-Secret", deviceSecret)
+                .header("X-NavAI-Client", "NavAI-Android-v${BrandConfig.VERSION_NAME}")
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Bridge returned HTTP ${resp.code}")
+                }
+                val json = JSONObject(raw)
+                BridgePingResult(
+                    ok = json.optBoolean("ok", true),
+                    version = json.optString("version", "1.3.0"),
+                    online = json.optBoolean("online", false),
+                    message = "Cloudflare Bridge v${json.optString("version", "1.3.0")} reachable"
+                )
+            }
+        }
+    }
+
     suspend fun createConnectorOnBridge(
         bridgeBaseUrl: String,
         deviceId: String,
@@ -233,6 +264,39 @@ class McpRelayClient(
         }
     }
 
+    suspend fun testCustomApiEndpoint(
+        apiHost: String,
+        authMethod: CustomApiAuthMethod,
+        headerName: String,
+        rawToken: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanHost = apiHost.trim().removePrefix("*.")
+            val targetUrl = "https://$cleanHost/"
+            val startMs = System.currentTimeMillis()
+            val reqBuilder = Request.Builder()
+                .url(targetUrl)
+                .head()
+            if (rawToken.isNotBlank()) {
+                when (authMethod) {
+                    CustomApiAuthMethod.BEARER ->
+                        reqBuilder.header("Authorization", "Bearer $rawToken")
+                    CustomApiAuthMethod.BASIC_AUTH ->
+                        reqBuilder.header(
+                            "Authorization",
+                            if (rawToken.startsWith("Basic ", ignoreCase = true)) rawToken else "Basic $rawToken"
+                        )
+                    CustomApiAuthMethod.CUSTOM_HEADER ->
+                        reqBuilder.header(headerName.ifBlank { "X-API-Key" }, rawToken)
+                }
+            }
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                "HTTPS reachable (HTTP ${resp.code} · ${elapsed}ms)"
+            }
+        }
+    }
+
     fun sendToolResult(envelopeJson: String): Boolean {
         return webSocket?.send(envelopeJson) ?: false
     }
@@ -324,6 +388,15 @@ class McpRelayClient(
             override fun onFailure(socket: WebSocket, t: Throwable, response: Response?) {
                 heartbeatJob?.cancel()
                 if (!userStopped.get()) {
+                    if (t is java.net.UnknownHostException) {
+                        userStopped.set(true)
+                        disconnectInternal(sendRevoke = false)
+                        onConnectionStateChanged(
+                            false,
+                            "Bridge host is not deployed yet. Use Settings -> AI Automation to deploy or enter your Cloudflare Bridge URL."
+                        )
+                        return
+                    }
                     scheduleReconnect("Waiting for Live Bridge (${t.message ?: "offline"}). Retrying...")
                 }
             }

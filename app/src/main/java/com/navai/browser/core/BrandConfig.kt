@@ -10,17 +10,17 @@ object BrandConfig {
     const val DEVELOPER_NAME = "Pravej Ahmad"
     const val DEVELOPER_ATTRIBUTION = "Architected & Powered by Pravej Ahmad"
     const val APPLICATION_ID = "com.navai.browser"
-    const val VERSION_NAME = "1.2.0"
-    const val VERSION_CODE = 7
+    const val VERSION_NAME = "1.3.0"
+    const val VERSION_CODE = 8
     const val HOME_URI = "navai://home"
     const val DOWNLOAD_SUBFOLDER = "NavAI"
     const val OFFLINE_PAGES_DIR = "offline_pages"
     const val CRASH_LOGS_DIR = "crash_logs"
-    const val MCP_ENGINE_STATUS = "v1.2.0 NextGenEra Permanent AI Connector + Sarvam REST + 10-Tool Engine"
+    const val MCP_ENGINE_STATUS = "v1.3.0 AI Automation + Custom API + Grok + 10-Tool Live Bridge"
 
     // Pre-configured Free Cloudflare Workers Bridge URL (0% Firebase, WebSocket Hibernation).
-    // Owner can deploy mcp-bridge-cloudflare/ once and set their workers.dev URL here,
-    // or override anytime in Settings -> Advanced -> Custom AI Bridge URL.
+    // Owner can deploy mcp-bridge-cloudflare/ with 1-Click GitHub Actions and set their workers.dev URL here,
+    // or save anytime in Settings -> AI Automation -> Bridge URL.
     const val DEFAULT_MCP_BRIDGE_URL = "https://navai-mcp-bridge.workers.dev"
     const val DEFAULT_MCP_RELAY_HINT = DEFAULT_MCP_BRIDGE_URL
 

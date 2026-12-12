@@ -342,9 +342,17 @@ class TabManager(
         val tab = _state.value.tabs.firstOrNull { it.id == tabId }
         if (restored != null && tab != null && !UrlUtils.isHomeUrl(restored.url)) {
             val wv = getOrCreateWebView(tab)
+            wv.onResume()
+            wv.resumeTimers()
             wv.loadUrl(restored.url)
             if (restored.scrollY > 0) {
                 wv.postDelayed({ runCatching { wv.scrollTo(0, restored.scrollY) } }, 450L)
+            }
+        } else {
+            webViews[tabId]?.let { existing ->
+                existing.onResume()
+                existing.resumeTimers()
+                existing.invalidate()
             }
         }
         hibernateIdleTabs()
@@ -598,8 +606,11 @@ class TabManager(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            setBackgroundColor(android.graphics.Color.WHITE)
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setInitialScale(0)
+            onResume()
+            resumeTimers()
 
             settings.apply {
                 javaScriptEnabled = true
@@ -656,26 +667,32 @@ class TabManager(
                 val isHttpLink = extra.startsWith("http://", ignoreCase = true) ||
                     extra.startsWith("https://", ignoreCase = true)
                 when (hit.type) {
-                    WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
-                        if (isHttpLink) {
-                            _pendingContextMenu.value = LinkContextMenuRequest(
-                                tabId = tab.id,
-                                url = extra,
-                                isImage = false,
-                                linkLabel = UrlUtils.extractDisplayHost(extra)
-                            )
-                            true
-                        } else false
-                    }
+                    WebView.HitTestResult.SRC_ANCHOR_TYPE,
                     WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE,
                     WebView.HitTestResult.IMAGE_TYPE -> {
                         if (isHttpLink) {
+                            val isImg = hit.type != WebView.HitTestResult.SRC_ANCHOR_TYPE
+                            val hostLabel = UrlUtils.extractDisplayHost(extra)
                             _pendingContextMenu.value = LinkContextMenuRequest(
                                 tabId = tab.id,
                                 url = extra,
-                                isImage = true,
-                                linkLabel = UrlUtils.extractDisplayHost(extra)
+                                isImage = isImg,
+                                linkLabel = hostLabel,
+                                linkText = hostLabel
                             )
+                            val quotedUrl = org.json.JSONObject.quote(extra)
+                            wv.evaluateJavascript(
+                                "(function(){ try { var a = Array.from(document.querySelectorAll('a[href]')).find(function(x){ return x.href === $quotedUrl; }); return a ? (a.innerText || a.title || '').trim().slice(0, 120) : ''; } catch(e) { return ''; } })()"
+                            ) { rawText ->
+                                val cleanText = rawText?.trim()?.removeSurrounding("\"")?.replace("\\n", " ")?.trim().orEmpty()
+                                if (cleanText.isNotBlank()) {
+                                    _pendingContextMenu.update { cur ->
+                                        if (cur != null && cur.url == extra) {
+                                            cur.copy(linkLabel = cleanText, linkText = cleanText)
+                                        } else cur
+                                    }
+                                }
+                            }
                             true
                         } else false
                     }

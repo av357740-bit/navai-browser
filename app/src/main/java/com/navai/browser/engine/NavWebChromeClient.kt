@@ -49,14 +49,17 @@ class NavWebChromeClient(
         val currentHost = view?.url
             ?.let { runCatching { Uri.parse(it).host?.lowercase() }.getOrNull() }
             .orEmpty()
-        val isTrustedIndianPortal = currentHost.endsWith(".gov.in") ||
+        val isTrustedPortal = currentHost.endsWith(".gov.in") ||
             currentHost.endsWith(".nic.in") ||
             currentHost.endsWith(".ac.in") ||
             currentHost.endsWith(".edu.in") ||
             currentHost.endsWith(".org.in")
         val hitUrl = view?.hitTestResult?.extra?.trim()
+        val looksLikeAdPopup = !hitUrl.isNullOrBlank() && AD_POPUP_REGEX.containsMatchIn(hitUrl)
 
-        if (!isUserGesture && !isTrustedIndianPortal) {
+        // Block unsolicited popup dialogs and obvious background ad popunders,
+        // while allowing user-initiated or modern async SPA navigation clicks cleanly.
+        if (looksLikeAdPopup || (isDialog && !isUserGesture && !isTrustedPortal)) {
             onPopupBlocked(tabId, hitUrl)
             return false
         }
@@ -122,6 +125,11 @@ class NavWebChromeClient(
     }
 
     companion object {
+        private val AD_POPUP_REGEX = Regex(
+            "(doubleclick\\.net|googlesyndication|popads|popcash|propellerads|adsterra|exoclick|clickadu|adserver)",
+            RegexOption.IGNORE_CASE
+        )
+
         fun buildFileChooserIntent(params: FileChooserParams): Intent {
             val baseIntent = try {
                 params.createIntent()

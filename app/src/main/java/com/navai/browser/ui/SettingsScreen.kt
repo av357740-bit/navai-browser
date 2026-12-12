@@ -129,6 +129,8 @@ fun SettingsScreen(
     onDeleteSpecificFavorites: () -> Unit = {},
     onClearAllBrowsingData: () -> Unit,
     openAdvancedOnLaunch: Boolean = false,
+    aiAutomationSubtitle: String = "MCP Bridge · Custom API · Sarvam · ChatGPT · Claude · Grok",
+    onOpenAiAutomation: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -222,6 +224,18 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        }
+                    }
+
+                    SettingsGroupLabel("AI & AUTOMATION")
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            NavSettingsRow(
+                                Icons.Default.AutoAwesome,
+                                "AI Automation",
+                                aiAutomationSubtitle,
+                                accentCyan
+                            ) { onOpenAiAutomation() }
                         }
                     }
 
@@ -319,15 +333,7 @@ fun SettingsScreen(
                                         .clickable { onSearchEngineChange(engine) }
                                         .padding(horizontal = 16.dp, vertical = 14.dp)
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(engine.badgeColorHex))
-                                    ) {
-                                        Text(engine.shortCode, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    }
+                                    SearchEngineLogo(engine = engine, size = 28.dp)
                                     Spacer(modifier = Modifier.width(14.dp))
                                     Text(
                                         text = engine.label,

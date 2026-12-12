@@ -24,6 +24,7 @@ import androidx.lifecycle.lifecycleScope
 import com.navai.browser.adblock.AdBlockEngine
 import com.navai.browser.adblock.AdBlockInterceptor
 import com.navai.browser.adblock.FilterListUpdater
+import com.navai.browser.core.BrandConfig
 import com.navai.browser.core.BrowserPreferences
 import com.navai.browser.data.HistoryEntity
 import com.navai.browser.downloads.DownloadController
@@ -45,6 +46,7 @@ import com.navai.browser.ui.BrowserScreen
 import com.navai.browser.ui.theme.NavAiBrowserTheme
 import com.navai.browser.updater.ApkInstallerHelper
 import com.navai.browser.updater.OtaUpdateChecker
+import com.navai.browser.widget.NavAiSearchWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -84,6 +86,7 @@ class MainActivity : FragmentActivity() {
 
     // Last blocked aggressive popup URL (shown as "Popup blocked — Allow Once" banner)
     private val blockedPopupUrlState = mutableStateOf<String?>(null)
+    private val widgetOpenAiAutomationState = mutableStateOf(false)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -139,6 +142,7 @@ class MainActivity : FragmentActivity() {
                 }
             },
             onDownloadRequested = { url, ua, contentDisposition, mimeType, isIncognito ->
+                ensureNotificationPermissionIfNeeded()
                 val result = downloadController.enqueueDownload(
                     url = url,
                     userAgent = ua,
@@ -193,6 +197,7 @@ class MainActivity : FragmentActivity() {
         adBlockEngine = AdBlockEngine().apply {
             setGlobalEnabled(latestPrefs.adBlockEnabled)
             setPausedSites(latestPrefs.adBlockPausedSites)
+            loadCustomCosmeticRulesJson(latestPrefs.customCosmeticRulesJson)
         }
         adBlockInterceptor = AdBlockInterceptor(
             context = this,
@@ -250,9 +255,15 @@ class MainActivity : FragmentActivity() {
             val prefs by app.settings.preferencesFlow.collectAsState(initial = latestPrefs)
             latestPrefs = prefs
 
-            LaunchedEffect(prefs.adBlockEnabled, prefs.adBlockPausedSites, prefs.maxActiveWebViews) {
+            LaunchedEffect(
+                prefs.adBlockEnabled,
+                prefs.adBlockPausedSites,
+                prefs.customCosmeticRulesJson,
+                prefs.maxActiveWebViews
+            ) {
                 adBlockEngine.setGlobalEnabled(prefs.adBlockEnabled)
                 adBlockEngine.setPausedSites(prefs.adBlockPausedSites)
+                adBlockEngine.loadCustomCosmeticRulesJson(prefs.customCosmeticRulesJson)
                 tabManager.hibernationManager.setMaxActiveLimit(prefs.maxActiveWebViews)
             }
 
@@ -275,6 +286,8 @@ class MainActivity : FragmentActivity() {
                     downloadController = downloadController,
                     fullscreenVideoView = fullscreenVideoViewState.value,
                     blockedPopupUrl = blockedPopupUrlState.value,
+                    openAiAutomationFromIntent = widgetOpenAiAutomationState.value,
+                    onConsumeAiAutomationIntent = { widgetOpenAiAutomationState.value = false },
                     onDismissBlockedPopup = { blockedPopupUrlState.value = null },
                     onRequestNotificationPermission = { ensureNotificationPermissionIfNeeded() },
                     onRequestBiometricAuth = { title, subtitle, onSuccess, onFailure ->
@@ -314,7 +327,46 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleExternalIntent(intent: Intent?) {
-        val externalUrl = intent?.dataString ?: return
+        if (intent == null) return
+        when (intent.action) {
+            NavAiSearchWidgetProvider.ACTION_NAVAI_SEARCH -> {
+                tabManager.createNewTab(
+                    url = BrandConfig.HOME_URI,
+                    isIncognito = false,
+                    isDesktopMode = latestPrefs.defaultDesktopMode
+                )
+                return
+            }
+            NavAiSearchWidgetProvider.ACTION_NAVAI_AI -> {
+                widgetOpenAiAutomationState.value = true
+                return
+            }
+            NavAiSearchWidgetProvider.ACTION_NAVAI_INCOGNITO -> {
+                if (latestPrefs.privacyLockEnabled) {
+                    BiometricVaultGuard.authenticate(
+                        activity = this,
+                        title = "Unlock Private Tabs",
+                        subtitle = "Authenticate to open a Private Tab",
+                        onAuthenticated = {
+                            tabManager.createNewTab(
+                                url = BrandConfig.HOME_URI,
+                                isIncognito = true,
+                                isDesktopMode = latestPrefs.defaultDesktopMode
+                            )
+                        },
+                        onError = { err -> Toast.makeText(this, err, Toast.LENGTH_SHORT).show() }
+                    )
+                } else {
+                    tabManager.createNewTab(
+                        url = BrandConfig.HOME_URI,
+                        isIncognito = true,
+                        isDesktopMode = latestPrefs.defaultDesktopMode
+                    )
+                }
+                return
+            }
+        }
+        val externalUrl = intent.dataString ?: return
         if (externalUrl.startsWith("http://") || externalUrl.startsWith("https://")) {
             tabManager.createNewTab(
                 url = externalUrl,

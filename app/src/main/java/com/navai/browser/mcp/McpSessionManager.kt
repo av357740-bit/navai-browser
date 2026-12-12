@@ -2,7 +2,6 @@ package com.navai.browser.mcp
 
 import android.content.Context
 import android.webkit.WebView
-import com.navai.browser.core.BrandConfig
 import com.navai.browser.core.BrowserSettings
 import com.navai.browser.core.UrlUtils
 import com.navai.browser.engine.BrowserTab
@@ -123,21 +122,169 @@ class McpSessionManager(
             val prefs = settings.preferencesFlow.first()
             val bridgeUrl = prefs.effectiveMcpBridgeUrl
             val savedConnectors = SavedAiConnector.decodeList(prefs.mcpConnectorsJson)
+                .filter { it.isActive }
                 .map { McpProtocolHelper.hydrateConnectorUrls(bridgeUrl, it) }
-            val enabled = prefs.mcpBridgeEnabled
+            val savedApis = CustomApiProfile.decodeList(prefs.mcpCustomApisJson)
+
+            // Startup stays strictly silent: NEVER auto-connect WebSocket or flash "Connecting..." banner on launch.
+            if (prefs.mcpBridgeEnabled) {
+                settings.setMcpBridgeEnabled(false)
+            }
 
             _uiState.update {
                 it.copy(
                     deviceId = deviceId,
                     relayBaseUrl = bridgeUrl,
-                    bridgeEnabled = enabled,
+                    bridgeEnabled = false,
                     connectors = savedConnectors,
+                    defaultConnectorId = prefs.mcpDefaultConnectorId,
+                    customApis = savedApis,
                     latestGeneratedConnector = savedConnectors.firstOrNull { c -> c.isActive }
                 )
             }
+        }
+    }
 
-            if (enabled && savedConnectors.any { it.isActive }) {
-                connectPermanentBridge(bridgeUrl)
+    /**
+     * Explicit user-triggered "Connect & Test Bridge": pings /api/device/ping first,
+     * updates Emerald reachability status, or surfaces friendly 1-Click GitHub Deploy guidance.
+     */
+    fun testAndConnectBridge(customUrl: String? = null) {
+        scope.launch {
+            val prefs = settings.preferencesFlow.first()
+            val candidateUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
+                ?.let { McpProtocolHelper.normalizeHttpBaseUrl(it) }
+                ?: prefs.effectiveMcpBridgeUrl
+            if (customUrl != null) {
+                settings.setMcpRelayUrl(if (customUrl.isBlank()) "" else candidateUrl)
+            }
+
+            val (deviceId, deviceSecret) = settings.ensureDeviceIdentity()
+            _uiState.update {
+                it.copy(
+                    relayBaseUrl = candidateUrl,
+                    isTestingBridge = true,
+                    bridgeTestMessage = null,
+                    errorMessage = null
+                )
+            }
+
+            val pingRes = relayClient.pingBridge(candidateUrl, deviceId, deviceSecret)
+            pingRes.onSuccess { info ->
+                _uiState.update {
+                    it.copy(
+                        isTestingBridge = false,
+                        bridgeReachable = true,
+                        bridgeTestMessage = "Bridge v${info.version} Live & Connected",
+                        errorMessage = null
+                    )
+                }
+                connectPermanentBridge(candidateUrl)
+                refreshConnectorsFromBridge()
+            }.onFailure { err ->
+                val isDns = err is java.net.UnknownHostException ||
+                    err.cause is java.net.UnknownHostException ||
+                    (err.message?.contains("Unable to resolve host", ignoreCase = true) == true)
+                val friendly = if (isDns) {
+                    "Bridge URL is not deployed yet ($candidateUrl). Tap '1-Click Cloudflare Deploy' guide below or paste your deployed workers.dev URL."
+                } else {
+                    "Could not reach Bridge (${err.message ?: "offline"}). Check internet or your Cloudflare Workers URL."
+                }
+                settings.setMcpBridgeEnabled(false)
+                _uiState.update {
+                    it.copy(
+                        isTestingBridge = false,
+                        bridgeReachable = false,
+                        bridgeEnabled = false,
+                        connectionState = McpConnectionState.DISCONNECTED,
+                        bridgeTestMessage = null,
+                        errorMessage = friendly
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectDefaultConnector(connectorId: String) {
+        scope.launch {
+            settings.setMcpDefaultConnectorId(connectorId)
+            _uiState.update { it.copy(defaultConnectorId = connectorId) }
+        }
+    }
+
+    fun addOrUpdateCustomApi(
+        name: String,
+        description: String,
+        apiHost: String,
+        authMethod: CustomApiAuthMethod,
+        headerName: String,
+        rawToken: String,
+        useInMyChats: Boolean
+    ): Result<CustomApiProfile> {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) {
+            return Result.failure(IllegalArgumentException("API Name is required."))
+        }
+        val hostResult = CustomApiProfile.normalizeAndValidateHttpsHost(apiHost)
+        val validHost = hostResult.getOrElse { return Result.failure(it) }
+        val cleanToken = rawToken.trim()
+        if (cleanToken.isBlank()) {
+            return Result.failure(IllegalArgumentException("API Token / Key is required."))
+        }
+
+        val salt = _uiState.value.deviceId.ifBlank { "navai_zero_pii_v130" }
+        val profile = CustomApiProfile(
+            id = "capi_${randomHex(6)}",
+            name = cleanName,
+            description = description.trim(),
+            apiHost = validHost,
+            authMethod = authMethod,
+            headerName = headerName.trim().ifBlank { "Authorization" },
+            obfuscatedToken = CustomApiProfile.obfuscateToken(cleanToken, salt),
+            tokenPreview = CustomApiProfile.maskTokenPreview(cleanToken),
+            useInMyChats = useInMyChats
+        )
+        val updated = listOf(profile) + _uiState.value.customApis
+        _uiState.update { it.copy(customApis = updated, errorMessage = null) }
+        scope.launch {
+            settings.saveMcpCustomApisJson(CustomApiProfile.encodeList(updated))
+        }
+        return Result.success(profile)
+    }
+
+    fun toggleCustomApiUseInChats(id: String, enabled: Boolean) {
+        val updated = _uiState.value.customApis.map {
+            if (it.id == id) it.copy(useInMyChats = enabled) else it
+        }
+        _uiState.update { it.copy(customApis = updated) }
+        scope.launch { settings.saveMcpCustomApisJson(CustomApiProfile.encodeList(updated)) }
+    }
+
+    fun deleteCustomApi(id: String) {
+        val updated = _uiState.value.customApis.filterNot { it.id == id }
+        _uiState.update { it.copy(customApis = updated) }
+        scope.launch { settings.saveMcpCustomApisJson(CustomApiProfile.encodeList(updated)) }
+    }
+
+    fun testCustomApi(id: String, onResult: (ok: Boolean, message: String) -> Unit) {
+        val api = _uiState.value.customApis.firstOrNull { it.id == id }
+        if (api == null) {
+            onResult(false, "Custom API profile not found")
+            return
+        }
+        scope.launch {
+            val salt = _uiState.value.deviceId.ifBlank { "navai_zero_pii_v130" }
+            val token = CustomApiProfile.deobfuscateToken(api.obfuscatedToken, salt)
+            val outcome = relayClient.testCustomApiEndpoint(
+                apiHost = api.apiHost,
+                authMethod = api.authMethod,
+                headerName = api.headerName,
+                rawToken = token
+            )
+            outcome.onSuccess { msg ->
+                onResult(true, "${api.name}: $msg")
+            }.onFailure { err ->
+                onResult(false, "${api.name}: ${err.message ?: "Host unreachable"}")
             }
         }
     }
@@ -204,8 +351,8 @@ class McpSessionManager(
     }
 
     /**
-     * 1-Click NextGenEra Permanent Connector Generator.
-     * Registers connector on the Zero-Firebase Cloudflare SQLite Bridge and persists only zero-PII metadata.
+     * Generates a real backend-synced Connector on the Zero-Firebase Cloudflare SQLite Bridge.
+     * Never invents phantom local/offline credentials when the bridge URL is unreachable.
      */
     fun generatePermanentConnector(label: String, modelHint: String) {
         val cleanLabel = label.trim().ifBlank { "Universal AI Connector" }
@@ -226,29 +373,22 @@ class McpSessionManager(
             )
 
             val connector = remoteResult.getOrElse { err ->
-                val localToken = "navai_live_${deviceId}_${randomHex(16)}"
-                val localCid = "navai_cid_${deviceId}_${randomHex(8)}"
-                val localCsec = "navai_csec_${randomHex(16)}"
-                val fallback = McpProtocolHelper.hydrateConnectorUrls(
-                    bridgeUrl,
-                    SavedAiConnector(
-                        id = "conn_${randomHex(6)}",
-                        label = cleanLabel,
-                        modelHint = cleanHint,
-                        bearerToken = localToken,
-                        tokenPrefix = "${localToken.take(18)}...${localToken.takeLast(4)}",
-                        oauthClientId = localCid,
-                        oauthClientSecret = localCsec,
-                        status = "ACTIVE",
-                        createdAt = System.currentTimeMillis()
-                    )
-                )
+                val isDns = err is java.net.UnknownHostException ||
+                    err.cause is java.net.UnknownHostException ||
+                    (err.message?.contains("Unable to resolve host", ignoreCase = true) == true)
+                val friendlyMsg = if (isDns) {
+                    "Your Cloudflare Bridge ($bridgeUrl) is not live yet. Run the 1-Click GitHub 'Deploy Cloudflare Bridge' workflow once, paste your workers.dev URL above, tap 'Connect & Test Bridge', then tap 'Generate Connector'."
+                } else {
+                    "Bridge unavailable (${err.message ?: "offline"}). Connect your live Cloudflare Bridge URL first, then tap 'Generate Connector'."
+                }
                 _uiState.update {
                     it.copy(
-                        errorMessage = "Bridge server unreachable (${err.message ?: "offline"}). Deploy your free Cloudflare Bridge URL in Settings -> Advanced -> Custom AI Bridge URL, then tap Generate again."
+                        isGeneratingConnector = false,
+                        bridgeReachable = false,
+                        errorMessage = friendlyMsg
                     )
                 }
-                fallback
+                return@launch
             }
 
             val updatedList = listOf(connector) + _uiState.value.connectors.filterNot { it.id == connector.id }
@@ -258,16 +398,16 @@ class McpSessionManager(
             _uiState.update {
                 it.copy(
                     isGeneratingConnector = false,
+                    bridgeReachable = true,
                     bridgeEnabled = true,
                     relayBaseUrl = bridgeUrl,
                     connectors = updatedList,
-                    latestGeneratedConnector = connector
+                    latestGeneratedConnector = connector,
+                    errorMessage = null
                 )
             }
 
-            if (remoteResult.isSuccess) {
-                connectPermanentBridge(bridgeUrl)
-            }
+            connectPermanentBridge(bridgeUrl)
         }
     }
 
@@ -378,15 +518,16 @@ class McpSessionManager(
     }
 
     /**
-     * Instant Terminate: immediately revokes both Bearer Token and all OAuth tokens on bridge (401).
+     * Instant Permanent Terminate & Remove:
+     * Immediately removes connector locally + hard-deletes connector, Bearer token, and OAuth tokens on bridge (HTTP 401 forever).
      */
     fun terminateConnector(connectorId: String) {
-        val updated = _uiState.value.connectors.map { c ->
-            if (c.id == connectorId) c.copy(status = "REVOKED") else c
-        }
+        val updated = _uiState.value.connectors.filterNot { it.id == connectorId }
+        val clearedDefault = _uiState.value.defaultConnectorId == connectorId
         _uiState.update { state ->
             state.copy(
                 connectors = updated,
+                defaultConnectorId = if (clearedDefault) "" else state.defaultConnectorId,
                 latestGeneratedConnector = if (state.latestGeneratedConnector?.id == connectorId) {
                     updated.firstOrNull { it.isActive }
                 } else {
@@ -399,6 +540,9 @@ class McpSessionManager(
             val prefs = settings.preferencesFlow.first()
             val bridgeUrl = prefs.effectiveMcpBridgeUrl
             val (deviceId, deviceSecret) = settings.ensureDeviceIdentity()
+            if (clearedDefault) {
+                settings.setMcpDefaultConnectorId("")
+            }
             settings.saveMcpConnectorsJson(SavedAiConnector.encodeList(updated))
             relayClient.terminateConnectorOnBridge(bridgeUrl, deviceId, deviceSecret, connectorId)
         }
@@ -922,7 +1066,7 @@ class McpSessionManager(
                             }
                             normalized
                         } else {
-                            BrandConfig.HOME_URI
+                            UrlUtils.HOME_URL
                         }
                         val created = withContext(Dispatchers.Main) { tabManager.createNewTab(url = safeUrl, isIncognito = false) }
                         JSONObject().put("ok", true).put("tabId", created.id).put("url", created.url)

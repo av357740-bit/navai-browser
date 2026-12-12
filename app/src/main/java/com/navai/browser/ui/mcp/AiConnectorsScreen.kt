@@ -29,9 +29,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddLink
+import androidx.compose.material.icons.filled.Api
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -39,8 +43,10 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GppGood
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -50,7 +56,10 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,6 +69,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -78,10 +88,16 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.navai.browser.core.BrandConfig
+import com.navai.browser.mcp.CustomApiAuthMethod
+import com.navai.browser.mcp.CustomApiProfile
 import com.navai.browser.mcp.McpConnectionState
 import com.navai.browser.mcp.McpSessionUiState
 import com.navai.browser.mcp.SavedAiConnector
@@ -91,8 +107,13 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * NextGenEra-style Permanent AI Connectors + Sarvam Custom REST API + Free Copy-Paste AI Screen.
- * Styled strictly in NavAI Cyan-Sky-Blue (zero Firebase, zero PII).
+ * Settings -> AI Automation & Live Bridge Screen.
+ * Supports:
+ * - Explicit "Connect & Test Bridge" (Cloudflare Workers free bridge + 1-Click GitHub deploy guide)
+ * - Connector Generator (Sarvam AI, ChatGPT, Claude, Grok AI, Gemini, Cursor)
+ * - Add Custom API Builder (Bearer / Basic Auth / Custom Header)
+ * - Strict Connected-Only AI roster with Default Active AI selector + Clean Terminate
+ * - Free Copy-Paste AI Mode (100% offline/no server required)
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -100,13 +121,25 @@ fun AiConnectorsScreen(
     uiState: McpSessionUiState,
     activePageTitle: String,
     customBlockedDomains: Set<String>,
+    onTestAndConnectBridge: (customUrl: String?) -> Unit,
     onGenerateConnector: (label: String, modelHint: String) -> Unit,
     onRefreshConnectors: () -> Unit,
+    onSelectDefaultConnector: (id: String) -> Unit,
     onRenameConnector: (id: String, newLabel: String) -> Unit,
     onRotateConnector: (id: String) -> Unit,
     onTerminateConnector: (id: String) -> Unit,
-    onDeleteRevokedConnector: (id: String) -> Unit,
-    onToggleBridge: (Boolean) -> Unit,
+    onAddCustomApi: (
+        name: String,
+        description: String,
+        apiHost: String,
+        authMethod: CustomApiAuthMethod,
+        headerName: String,
+        rawToken: String,
+        useInMyChats: Boolean
+    ) -> Result<CustomApiProfile>,
+    onToggleCustomApiChats: (id: String, enabled: Boolean) -> Unit,
+    onDeleteCustomApi: (id: String) -> Unit,
+    onTestCustomApi: (id: String, onResult: (Boolean, String) -> Unit) -> Unit = { _, _ -> },
     onEmergencyStop: () -> Unit,
     onCopyFormPrompt: () -> Unit,
     onRunZeroMcpJson: (String) -> Unit,
@@ -116,7 +149,10 @@ fun AiConnectorsScreen(
 ) {
     val clipboard = LocalClipboardManager.current
     var selectedTab by remember { mutableIntStateOf(0) }
-    var newConnectorLabel by remember { mutableStateOf("Sarvam AI Agent") }
+    var bridgeUrlDraft by remember(uiState.relayBaseUrl) { mutableStateOf(uiState.relayBaseUrl) }
+    var showDeployGuide by remember { mutableStateOf(false) }
+
+    var newConnectorLabel by remember { mutableStateOf("Sarvam AI Connector") }
     var selectedModelHint by remember { mutableStateOf("Sarvam AI") }
     var copiedFeedback by remember { mutableStateOf<String?>(null) }
     var revealToken by remember { mutableStateOf(false) }
@@ -125,6 +161,7 @@ fun AiConnectorsScreen(
     var renamingConnector by remember { mutableStateOf<SavedAiConnector?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var terminatingConnector by remember { mutableStateOf<SavedAiConnector?>(null) }
+    var showAddCustomApiModal by remember { mutableStateOf(false) }
     var aiJsonInput by remember { mutableStateOf("") }
     var newBlockedDomain by remember { mutableStateOf("") }
 
@@ -144,7 +181,7 @@ fun AiConnectorsScreen(
         label = "pulseAlpha"
     )
 
-    val modelPresets = listOf("Sarvam AI", "ChatGPT", "Claude", "Gemini", "Cursor")
+    val modelPresets = listOf("Sarvam AI", "ChatGPT", "Claude", "Grok AI", "Gemini", "Cursor")
 
     Surface(
         modifier = Modifier
@@ -153,7 +190,7 @@ fun AiConnectorsScreen(
         color = MaterialTheme.colorScheme.background
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top App Bar (Cyan-Blue)
+            // Top App Bar
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 1.dp
@@ -169,38 +206,40 @@ fun AiConnectorsScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "AI Connectors & Live Bridge",
+                            text = "AI Automation & Live Bridge",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Permanent MCP · Sarvam Custom API · Zero-PII",
+                            text = "MCP · Custom API · Sarvam · ChatGPT · Claude · Grok",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     IconButton(onClick = onRefreshConnectors) {
                         Icon(Icons.Default.Refresh, contentDescription = "Sync Connectors")
                     }
                     IconButton(onClick = onOpenAdvancedSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "Custom Bridge URL")
+                        Icon(Icons.Default.Settings, contentDescription = "Advanced Bridge Settings")
                     }
                 }
             }
 
-            // 2-Pill Mode Switcher
+            // 2-Segment Mode Switcher
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                listOf("Live AI Connectors", "Free Copy-Paste AI").forEachIndexed { idx, title ->
+                listOf("AI Automation & APIs", "Free Copy-Paste AI").forEachIndexed { idx, title ->
                     val selected = selectedTab == idx
                     Surface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier
                             .weight(1f)
@@ -283,15 +322,16 @@ fun AiConnectorsScreen(
                 }
 
                 if (selectedTab == 0) {
-                    // 1. LIVE CONNECTION STATUS CARD (NextGenEra style)
+                    // 1. CLOUDFLARE BRIDGE CONNECTION & TEST CARD
+                    val verifiedEmerald = isLive || uiState.bridgeReachable == true
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
                             1.5.dp,
                             when {
-                                isLive -> Color(0xFF10B981)
-                                isConnecting -> MaterialTheme.colorScheme.primary
+                                isLive || verifiedEmerald -> Color(0xFF10B981)
+                                isConnecting || uiState.isTestingBridge -> MaterialTheme.colorScheme.primary
                                 else -> MaterialTheme.colorScheme.outlineVariant
                             }
                         ),
@@ -313,7 +353,8 @@ fun AiConnectorsScreen(
                                         .background(
                                             when {
                                                 isLive -> Color(0xFF10B981)
-                                                isConnecting -> MaterialTheme.colorScheme.primary
+                                                uiState.isTestingBridge || isConnecting -> MaterialTheme.colorScheme.primary
+                                                uiState.bridgeReachable == true -> Color(0xFF10B981)
                                                 else -> Color(0xFF94A3B8)
                                             }
                                         )
@@ -321,15 +362,17 @@ fun AiConnectorsScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = when {
-                                        isLive -> "CONNECTION LIVE"
-                                        isConnecting -> "CONNECTING BRIDGE..."
-                                        else -> "BRIDGE PAUSED / OFFLINE"
+                                        isLive -> "BRIDGE LIVE & CONNECTED"
+                                        uiState.isTestingBridge -> "TESTING BRIDGE..."
+                                        isConnecting -> "CONNECTING..."
+                                        uiState.bridgeReachable == true -> "BRIDGE VERIFIED"
+                                        else -> "BRIDGE STANDBY / OFF"
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = when {
-                                        isLive -> Color(0xFF059669)
-                                        isConnecting -> MaterialTheme.colorScheme.primary
+                                        isLive || uiState.bridgeReachable == true -> Color(0xFF059669)
+                                        uiState.isTestingBridge || isConnecting -> MaterialTheme.colorScheme.primary
                                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     }
                                 )
@@ -349,35 +392,118 @@ fun AiConnectorsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
 
+                            OutlinedTextField(
+                                value = bridgeUrlDraft,
+                                onValueChange = { bridgeUrlDraft = it },
+                                label = { Text("Cloudflare Bridge URL") },
+                                placeholder = { Text(BrandConfig.DEFAULT_MCP_BRIDGE_URL) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            if (!uiState.bridgeTestMessage.isNullOrBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDone,
+                                        contentDescription = null,
+                                        tint = Color(0xFF059669),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = uiState.bridgeTestMessage,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color(0xFF059669),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
+                                Button(
+                                    onClick = { onTestAndConnectBridge(bridgeUrlDraft) },
+                                    enabled = !uiState.isTestingBridge,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (verifiedEmerald) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (uiState.isTestingBridge) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color.White
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Testing...")
+                                    } else {
+                                        Icon(
+                                            imageVector = if (verifiedEmerald) Icons.Default.CheckCircle else Icons.Default.CloudDone,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (verifiedEmerald) "Connected ✓" else "Connect & Test Bridge")
+                                    }
+                                }
+
                                 if (isLive || isConnecting) {
                                     Button(
                                         onClick = onEmergencyStop,
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                                        modifier = Modifier.weight(1f)
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
                                     ) {
-                                        Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("PAUSE / STOP AI")
+                                        Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(17.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("STOP")
                                     }
-                                } else {
-                                    Button(
-                                        onClick = { onToggleBridge(true) },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Start Live Bridge")
-                                    }
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showDeployGuide = !showDeployGuide }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "1-Click Free Cloudflare Deploy Guide (GitHub Actions)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = if (showDeployGuide) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            AnimatedVisibility(visible = showDeployGuide) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "1. Add free Cloudflare API Token as GitHub secret CLOUDFLARE_API_TOKEN.\n" +
+                                            "2. GitHub -> Actions -> 'Deploy NavAI Free Cloudflare Bridge' -> Run workflow.\n" +
+                                            "3. Copy your live https://navai-mcp-bridge.<subdomain>.workers.dev URL above and tap 'Connect & Test Bridge'.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
                                 }
                             }
                         }
                     }
 
-                    // 2. 1-CLICK GENERATE PERMANENT CONNECTOR CARD
+                    // 2. GENERATE CONNECTOR CARD (Sarvam AI, ChatGPT, Claude, Grok AI, Gemini, Cursor)
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -397,12 +523,12 @@ fun AiConnectorsScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
                                     Text(
-                                        text = "Generate Permanent Connector",
+                                        text = "Generate Connector",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "Save once in Sarvam, ChatGPT, Claude, Gemini or Cursor — works forever until you tap Terminate.",
+                                        text = "Create MCP / OAuth / OpenAPI link for Sarvam AI, ChatGPT, Claude, Grok AI, Gemini or Cursor.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -445,17 +571,17 @@ fun AiConnectorsScreen(
                                         color = MaterialTheme.colorScheme.onPrimary
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Generating Permanent Link...")
+                                    Text("Generating Connector...")
                                 } else {
                                     Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Generate Permanent Connector")
+                                    Text("Generate Connector")
                                 }
                             }
                         }
                     }
 
-                    // 3. LATEST GENERATED CREDENTIALS (7 EXACT NEXTGENERA COPY FIELDS)
+                    // 3. LATEST GENERATED CREDENTIALS
                     val activeCred = uiState.latestGeneratedConnector?.takeIf { it.isActive }
                     if (activeCred != null) {
                         ConnectorCredentialsCard(
@@ -473,7 +599,203 @@ fun AiConnectorsScreen(
                         )
                     }
 
-                    // 4. COLLAPSIBLE PLATFORM SETUP GUIDES (Sarvam / ChatGPT / Claude / Gemini / Cursor & Grok)
+                    // 4. ADD CUSTOM API SECTION (Bearer Token / Basic Auth / Custom Header)
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Api,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Custom API Keys (${uiState.customApis.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Save encrypted Sarvam, Grok, OpenAI, or custom HTTPS API host credentials locally.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = { showAddCustomApiModal = true },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Add Custom API")
+                            }
+
+                            uiState.customApis.forEach { api ->
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Key,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = api.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${api.apiHost} · ${api.authMethod.label} · ${api.tokenPreview}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                copiedFeedback = "Testing ${api.apiHost}…"
+                                                onTestCustomApi(api.id) { _, msg ->
+                                                    copiedFeedback = msg
+                                                }
+                                            }
+                                        ) {
+                                            Text("Test", fontSize = 12.sp)
+                                        }
+                                        Switch(
+                                            checked = api.useInMyChats,
+                                            onCheckedChange = { onToggleCustomApiChats(api.id, it) }
+                                        )
+                                        IconButton(onClick = { onDeleteCustomApi(api.id) }) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = "Delete Custom API",
+                                                tint = Color(0xFFEF4444)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 5. CONNECTED AI MODELS (ONLY LIVE CONNECTED) vs READY CREDENTIALS
+                    val liveConnectors = uiState.connectors.filter { it.hasConnectedLive }
+                    val awaitingConnectors = uiState.connectors.filter { it.isActive && !it.hasConnectedLive }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Connected AI Models (${liveConnectors.size} Live)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (liveConnectors.isNotEmpty()) Color(0xFF059669) else MaterialTheme.colorScheme.onSurface
+                        )
+                        if (liveConnectors.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "No AI model has connected live yet. Generate a connector, paste its URL/token into Sarvam AI, ChatGPT, Claude, or Grok, and send one message.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        } else {
+                            liveConnectors.forEach { conn ->
+                                val isDefault = uiState.activeDefaultConnector?.id == conn.id
+                                ConnectorListCard(
+                                    conn = conn,
+                                    isLiveGroup = true,
+                                    isDefault = isDefault,
+                                    pulseAlpha = pulseAlpha,
+                                    isExpanded = expandedConnectorId == conn.id,
+                                    revealToken = revealToken,
+                                    onSelectDefault = { onSelectDefaultConnector(conn.id) },
+                                    onToggleExpand = {
+                                        expandedConnectorId = if (expandedConnectorId == conn.id) null else conn.id
+                                    },
+                                    onToggleReveal = { revealToken = !revealToken },
+                                    onCopy = { label, value ->
+                                        clipboard.setText(AnnotatedString(value))
+                                        copiedFeedback = "$label copied!"
+                                    },
+                                    onRotate = {
+                                        onRotateConnector(conn.id)
+                                        copiedFeedback = "Rotating token for ${conn.label}…"
+                                    },
+                                    onRename = {
+                                        renamingConnector = conn
+                                        renameDraft = conn.label
+                                    },
+                                    onRequestTerminate = { terminatingConnector = conn }
+                                )
+                            }
+                        }
+
+                        if (awaitingConnectors.isNotEmpty()) {
+                            Text(
+                                text = "Generated Credentials — Awaiting First AI Call (${awaitingConnectors.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFD97706)
+                            )
+                            awaitingConnectors.forEach { conn ->
+                                ConnectorListCard(
+                                    conn = conn,
+                                    isLiveGroup = false,
+                                    isDefault = false,
+                                    pulseAlpha = 1f,
+                                    isExpanded = expandedConnectorId == conn.id,
+                                    revealToken = revealToken,
+                                    onSelectDefault = {},
+                                    onToggleExpand = {
+                                        expandedConnectorId = if (expandedConnectorId == conn.id) null else conn.id
+                                    },
+                                    onToggleReveal = { revealToken = !revealToken },
+                                    onCopy = { label, value ->
+                                        clipboard.setText(AnnotatedString(value))
+                                        copiedFeedback = "$label copied!"
+                                    },
+                                    onRotate = {
+                                        onRotateConnector(conn.id)
+                                        copiedFeedback = "Rotating token for ${conn.label}…"
+                                    },
+                                    onRename = {
+                                        renamingConnector = conn
+                                        renameDraft = conn.label
+                                    },
+                                    onRequestTerminate = { terminatingConnector = conn }
+                                )
+                            }
+                        }
+                    }
+
+                    // 6. COLLAPSIBLE PLATFORM SETUP GUIDES (Including Grok AI)
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -482,30 +804,29 @@ fun AiConnectorsScreen(
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Text(
-                                text = "Quick Setup Guides (Copy-Paste Ready)",
+                                text = "Platform Setup Guides (Copy-Paste Ready)",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(bottom = 6.dp)
                             )
                             val guides = listOf(
                                 "Sarvam AI (Custom API / Samvaad)" to
-                                    "1. Open Sarvam AI Agent -> Tools -> Add Custom API / OpenAPI.\n" +
+                                    "1. Open Sarvam AI -> Tools -> Add Custom API / OpenAPI.\n" +
                                     "2. Paste OpenAPI 3.1 Spec URL: ${activeCred?.openApiSpecUrl ?: "${uiState.relayBaseUrl}/openapi.json"}\n" +
-                                    "3. Set Authentication = Bearer Token and paste your Permanent Bearer Token.\n" +
-                                    "4. Ask Sarvam in Hindi/English: 'मेरे ब्राउज़र पर खुला RTPS फॉर्म पढ़ो और भरो।'",
+                                    "3. Auth = Bearer Token and paste your navai_live_... token.",
                                 "ChatGPT (MCP Connector / Custom GPT)" to
-                                    "• MCP Connector: Paste Remote MCP URL (${activeCred?.mcpUrl ?: "${uiState.relayBaseUrl}/api/mcp"}) + OAuth Client ID & Secret (or 1-tap OAuth 2.1 PKCE consent).\n" +
-                                    "• Custom GPT Actions: Import OpenAPI 3.1 Spec URL and set Authentication = API Key (Bearer).",
+                                    "• MCP Connector: Paste Remote MCP URL (${activeCred?.mcpUrl ?: "${uiState.relayBaseUrl}/api/mcp"}) + OAuth Client ID & Secret.\n" +
+                                    "• Custom GPT Actions: Import OpenAPI 3.1 Spec URL with Bearer auth.",
                                 "Claude (Web / Desktop / Mobile)" to
-                                    "1. Open Claude Settings -> Connectors -> Add Custom Connector.\n" +
-                                    "2. Paste Direct Full Link (?key=) OR Remote MCP URL + OAuth Client ID & Secret.\n" +
-                                    "3. Save once — stays connected permanently until you tap Terminate.",
-                                "Gemini (MCP / Extension Agent)" to
-                                    "Add a Streamable HTTP MCP Server with URL:\n${activeCred?.mcpUrl ?: "${uiState.relayBaseUrl}/api/mcp"}\nHeader: Authorization: Bearer <your navai_live_... token>",
-                                "Cursor / Grok / Windsurf / Custom Agents" to
-                                    "• Streamable HTTP MCP URL: ${activeCred?.mcpUrl ?: "${uiState.relayBaseUrl}/api/mcp"} (or short ${activeCred?.mcpUrlShort ?: "${uiState.relayBaseUrl}/mcp"})\n" +
-                                    "• Auth: Bearer Token header or ?key=<token> query param.\n" +
-                                    "• REST Fallback Base: ${activeCred?.sarvamRestBaseUrl ?: "${uiState.relayBaseUrl}/api/v1/browser"}"
+                                    "1. Claude Settings -> Connectors -> Add Custom Connector.\n" +
+                                    "2. Paste Direct Full Link (?key=) OR Remote MCP URL + OAuth Client ID & Secret.",
+                                "Grok AI (xAI MCP / Custom Tool)" to
+                                    "1. In Grok / xAI Tool Settings -> Add Remote MCP Server.\n" +
+                                    "2. Paste Remote MCP URL: ${activeCred?.mcpUrl ?: "${uiState.relayBaseUrl}/api/mcp"}\n" +
+                                    "3. Header: Authorization: Bearer <your navai_live_... token>",
+                                "Gemini / Cursor / Windsurf" to
+                                    "Streamable HTTP MCP URL: ${activeCred?.mcpUrl ?: "${uiState.relayBaseUrl}/api/mcp"}\n" +
+                                    "Header: Authorization: Bearer <your navai_live_... token>"
                             )
 
                             guides.forEachIndexed { idx, (title, body) ->
@@ -541,130 +862,7 @@ fun AiConnectorsScreen(
                         }
                     }
 
-                    // 5. CONNECTED AI MODELS (Two-Group NextGenEra Layout: Connected & Live vs Awaiting First Call)
-                    val liveConnectors = uiState.connectors.filter { it.hasConnectedLive }
-                    val awaitingConnectors = uiState.connectors.filter { it.isActive && !it.hasConnectedLive }
-                    val revokedConnectors = uiState.connectors.filter { !it.isActive }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "Connected AI Models (${uiState.activeConnectorsCount} Active)",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (uiState.connectors.isEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "No AI connectors yet. Tap 'Generate Permanent Connector' above to link Sarvam AI, ChatGPT, Claude, or Gemini.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(16.dp)
-                                )
-                            }
-                        } else {
-                            if (liveConnectors.isNotEmpty()) {
-                                Text(
-                                    text = "Connected & Live (${liveConnectors.size})",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF059669)
-                                )
-                                liveConnectors.forEach { conn ->
-                                    ConnectorListCard(
-                                        conn = conn,
-                                        isLiveGroup = true,
-                                        pulseAlpha = pulseAlpha,
-                                        isExpanded = expandedConnectorId == conn.id,
-                                        revealToken = revealToken,
-                                        onToggleExpand = {
-                                            expandedConnectorId = if (expandedConnectorId == conn.id) null else conn.id
-                                        },
-                                        onToggleReveal = { revealToken = !revealToken },
-                                        onCopy = { label, value ->
-                                            clipboard.setText(AnnotatedString(value))
-                                            copiedFeedback = "$label copied!"
-                                        },
-                                        onRotate = {
-                                            onRotateConnector(conn.id)
-                                            copiedFeedback = "Rotating token for ${conn.label}…"
-                                        },
-                                        onRename = {
-                                            renamingConnector = conn
-                                            renameDraft = conn.label
-                                        },
-                                        onRequestTerminate = { terminatingConnector = conn },
-                                        onDeleteRevoked = { onDeleteRevokedConnector(conn.id) }
-                                    )
-                                }
-                            }
-
-                            if (awaitingConnectors.isNotEmpty()) {
-                                Text(
-                                    text = "Generated — Awaiting First Call (${awaitingConnectors.size})",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFD97706)
-                                )
-                                awaitingConnectors.forEach { conn ->
-                                    ConnectorListCard(
-                                        conn = conn,
-                                        isLiveGroup = false,
-                                        pulseAlpha = 1f,
-                                        isExpanded = expandedConnectorId == conn.id,
-                                        revealToken = revealToken,
-                                        onToggleExpand = {
-                                            expandedConnectorId = if (expandedConnectorId == conn.id) null else conn.id
-                                        },
-                                        onToggleReveal = { revealToken = !revealToken },
-                                        onCopy = { label, value ->
-                                            clipboard.setText(AnnotatedString(value))
-                                            copiedFeedback = "$label copied!"
-                                        },
-                                        onRotate = {
-                                            onRotateConnector(conn.id)
-                                            copiedFeedback = "Rotating token for ${conn.label}…"
-                                        },
-                                        onRename = {
-                                            renamingConnector = conn
-                                            renameDraft = conn.label
-                                        },
-                                        onRequestTerminate = { terminatingConnector = conn },
-                                        onDeleteRevoked = { onDeleteRevokedConnector(conn.id) }
-                                    )
-                                }
-                            }
-
-                            if (revokedConnectors.isNotEmpty()) {
-                                Text(
-                                    text = "Terminated / Revoked (${revokedConnectors.size})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                revokedConnectors.forEach { conn ->
-                                    ConnectorListCard(
-                                        conn = conn,
-                                        isLiveGroup = false,
-                                        pulseAlpha = 1f,
-                                        isExpanded = false,
-                                        revealToken = false,
-                                        onToggleExpand = {},
-                                        onToggleReveal = {},
-                                        onCopy = { _, _ -> },
-                                        onRotate = {},
-                                        onRename = {},
-                                        onRequestTerminate = {},
-                                        onDeleteRevoked = { onDeleteRevokedConnector(conn.id) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // 6. SAFETY SHIELD & CUSTOM BLOCKED DOMAINS
+                    // 7. SAFETY SHIELD & CUSTOM BLOCKED DOMAINS
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -755,7 +953,7 @@ fun AiConnectorsScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Works 100% Free with Sarvam, ChatGPT Free, Gemini, Claude, or DeepSeek without any bridge URL.",
+                                text = "Works 100% Free with Sarvam, ChatGPT Free, Grok, Gemini, Claude, or DeepSeek without any bridge URL.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -832,6 +1030,20 @@ fun AiConnectorsScreen(
         }
     }
 
+    if (showAddCustomApiModal) {
+        AddCustomApiModal(
+            onDismiss = { showAddCustomApiModal = false },
+            onSave = { name, desc, host, auth, header, token, chats ->
+                val res = onAddCustomApi(name, desc, host, auth, header, token, chats)
+                if (res.isSuccess) {
+                    showAddCustomApiModal = false
+                    copiedFeedback = "Custom API '$name' saved securely!"
+                }
+                res.exceptionOrNull()?.message
+            }
+        )
+    }
+
     if (renamingConnector != null) {
         AlertDialog(
             onDismissRequest = { renamingConnector = null },
@@ -865,6 +1077,7 @@ fun AiConnectorsScreen(
             }
         )
     }
+
     if (terminatingConnector != null) {
         val target = terminatingConnector!!
         AlertDialog(
@@ -872,7 +1085,7 @@ fun AiConnectorsScreen(
             title = { Text("Terminate AI Connector?") },
             text = {
                 Text(
-                    "Terminate \"${target.label}\" immediately? Both its Bearer Token and all OAuth tokens will be permanently revoked (HTTP 401)."
+                    "Terminate & permanently remove \"${target.label}\"? Both its Bearer Token and all OAuth tokens will return HTTP 401 immediately."
                 )
             },
             confirmButton = {
@@ -896,29 +1109,243 @@ fun AiConnectorsScreen(
 }
 
 @Composable
+private fun AddCustomApiModal(
+    onDismiss: () -> Unit,
+    onSave: (
+        name: String,
+        description: String,
+        apiHost: String,
+        authMethod: CustomApiAuthMethod,
+        headerName: String,
+        rawToken: String,
+        useInMyChats: Boolean
+    ) -> String?
+) {
+    var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var apiHost by remember { mutableStateOf("") }
+    var authMethod by remember { mutableStateOf(CustomApiAuthMethod.BEARER) }
+    var authMenuExpanded by remember { mutableStateOf(false) }
+    var headerName by remember { mutableStateOf("X-API-Key") }
+    var rawToken by remember { mutableStateOf("") }
+    var revealToken by remember { mutableStateOf(false) }
+    var useInMyChats by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Add Custom API",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Store an API key for Sarvam, Grok, OpenAI, or any HTTPS endpoint. Encrypted locally.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+
+                if (errorMsg != null) {
+                    Text(
+                        text = errorMsg!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFDC2626)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; errorMsg = null },
+                    label = { Text("Name") },
+                    placeholder = { Text("e.g. Sarvam AI REST") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Description") },
+                    placeholder = { Text("Explain what this does in a few words") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = apiHost,
+                    onValueChange = { apiHost = it; errorMsg = null },
+                    label = { Text("API host") },
+                    placeholder = { Text("Add host (e.g. api.sarvam.ai)") },
+                    supportingText = {
+                        Text("Public HTTPS host only. Use *.example.com for subdomains. The key is sent only to this host.")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = authMethod.label,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("How the API authenticates") },
+                        trailingIcon = {
+                            Icon(Icons.Default.ExpandMore, contentDescription = "Select authentication")
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { authMenuExpanded = true }
+                    )
+                    // Transparent click overlay for reliable dropdown trigger
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clickable { authMenuExpanded = true }
+                    )
+                    DropdownMenu(
+                        expanded = authMenuExpanded,
+                        onDismissRequest = { authMenuExpanded = false }
+                    ) {
+                        CustomApiAuthMethod.entries.forEach { method ->
+                            DropdownMenuItem(
+                                text = { Text(method.label) },
+                                onClick = {
+                                    authMethod = method
+                                    authMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if (authMethod == CustomApiAuthMethod.CUSTOM_HEADER) {
+                    OutlinedTextField(
+                        value = headerName,
+                        onValueChange = { headerName = it },
+                        label = { Text("Custom Header Name") },
+                        placeholder = { Text("X-API-Key") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                OutlinedTextField(
+                    value = rawToken,
+                    onValueChange = { rawToken = it; errorMsg = null },
+                    label = { Text("Token") },
+                    placeholder = { Text("sk-live...") },
+                    supportingText = { Text("Saved once and never shown again. You can replace it later.") },
+                    visualTransformation = if (revealToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { revealToken = !revealToken }) {
+                            Icon(
+                                imageVector = if (revealToken) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "Toggle token visibility"
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { useInMyChats = !useInMyChats }
+                ) {
+                    Checkbox(
+                        checked = useInMyChats,
+                        onCheckedChange = { useInMyChats = it }
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Use in my chats", style = MaterialTheme.typography.bodyMedium)
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(12.dp)) {
+                        Text("Back")
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Button(
+                        onClick = {
+                            val err = onSave(
+                                name,
+                                description,
+                                apiHost,
+                                authMethod,
+                                if (authMethod == CustomApiAuthMethod.CUSTOM_HEADER) headerName else "Authorization",
+                                rawToken,
+                                useInMyChats
+                            )
+                            if (err != null) {
+                                errorMsg = err
+                            }
+                        },
+                        enabled = name.isNotBlank() && apiHost.isNotBlank() && rawToken.isNotBlank(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Save")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ConnectorListCard(
     conn: SavedAiConnector,
     isLiveGroup: Boolean,
+    isDefault: Boolean,
     pulseAlpha: Float,
     isExpanded: Boolean,
     revealToken: Boolean,
+    onSelectDefault: () -> Unit,
     onToggleExpand: () -> Unit,
     onToggleReveal: () -> Unit,
     onCopy: (label: String, value: String) -> Unit,
     onRotate: () -> Unit,
     onRename: () -> Unit,
-    onRequestTerminate: () -> Unit,
-    onDeleteRevoked: () -> Unit
+    onRequestTerminate: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
-            1.dp,
+            1.2.dp,
             when {
+                isDefault && isLiveGroup -> Color(0xFF10B981)
                 isLiveGroup -> Color(0xFF10B981).copy(alpha = 0.55f)
-                conn.isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                else -> MaterialTheme.colorScheme.outlineVariant
+                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
             }
         ),
         modifier = Modifier.fillMaxWidth()
@@ -928,16 +1355,14 @@ private fun ConnectorListCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (conn.isActive) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .alpha(if (isLiveGroup) pulseAlpha else 1f)
-                            .clip(CircleShape)
-                            .background(if (isLiveGroup) Color(0xFF10B981) else Color(0xFFF59E0B))
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .alpha(if (isLiveGroup) pulseAlpha else 1f)
+                        .clip(CircleShape)
+                        .background(if (isLiveGroup) Color(0xFF10B981) else Color(0xFFF59E0B))
+                )
+                Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = conn.label,
@@ -950,27 +1375,29 @@ private fun ConnectorListCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = when {
-                        isLiveGroup -> Color(0xFF10B981).copy(alpha = 0.16f)
-                        conn.isActive -> Color(0xFFF59E0B).copy(alpha = 0.16f)
-                        else -> MaterialTheme.colorScheme.surfaceVariant
+                if (isLiveGroup) {
+                    IconButton(onClick = onSelectDefault, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            imageVector = if (isDefault) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = "Set Default Active AI",
+                            tint = if (isDefault) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isLiveGroup) Color(0xFF10B981).copy(alpha = 0.16f) else Color(0xFFF59E0B).copy(alpha = 0.16f)
                 ) {
                     Text(
                         text = when {
+                            isLiveGroup && isDefault -> "DEFAULT · LIVE"
                             isLiveGroup -> "LIVE"
-                            conn.isActive -> "AWAITING"
-                            else -> "REVOKED"
+                            else -> "AWAITING"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = when {
-                            isLiveGroup -> Color(0xFF059669)
-                            conn.isActive -> Color(0xFFB45309)
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        color = if (isLiveGroup) Color(0xFF059669) else Color(0xFFB45309),
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -994,38 +1421,27 @@ private fun ConnectorListCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                if (conn.isActive) {
-                    OutlinedButton(
-                        onClick = onToggleExpand,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (isExpanded) "Hide Keys" else "Keys & URLs", fontSize = 12.sp)
-                    }
-                    IconButton(onClick = onRotate) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Rotate Token")
-                    }
-                    IconButton(onClick = onRename) {
-                        Icon(Icons.Default.Edit, contentDescription = "Rename")
-                    }
-                    Button(
-                        onClick = onRequestTerminate,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
-                    ) {
-                        Text("Terminate", fontSize = 12.sp)
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onDeleteRevoked,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Remove Revoked Entry")
-                    }
+                OutlinedButton(
+                    onClick = onToggleExpand,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (isExpanded) "Hide Keys" else "Keys & URLs", fontSize = 12.sp)
+                }
+                IconButton(onClick = onRotate) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Rotate Token")
+                }
+                IconButton(onClick = onRename) {
+                    Icon(Icons.Default.Edit, contentDescription = "Rename")
+                }
+                Button(
+                    onClick = onRequestTerminate,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                ) {
+                    Text("Terminate", fontSize = 12.sp)
                 }
             }
 
-            AnimatedVisibility(visible = isExpanded && conn.isActive) {
+            AnimatedVisibility(visible = isExpanded) {
                 ConnectorCredentialsCard(
                     connector = conn,
                     revealToken = revealToken,
@@ -1058,7 +1474,7 @@ private fun ConnectorCredentialsCard(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "7 Copy-Ready Credentials",
+                    text = "Copy-Ready Credentials",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,

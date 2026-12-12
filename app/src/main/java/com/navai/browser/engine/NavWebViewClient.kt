@@ -109,6 +109,7 @@ class NavWebViewClient(
 
         // Handle intent:// links safely: try fallback URL if app isn't installed or app redirects are blocked
         if (scheme == "intent") {
+            onLoadingChanged(tabId, false)
             return try {
                 val intent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
                 val fallbackUrl = intent.getStringExtra("browser_fallback_url")
@@ -138,9 +139,11 @@ class NavWebViewClient(
         // Respect "Stop apps from opening" for non-essential third-party deep links (still allow tel/mailto/upi)
         val essentialExternal = scheme == "tel" || scheme == "mailto" || scheme == "sms" || scheme == "upi"
         if (stopAppRedirectsProvider() && !essentialExternal) {
+            onLoadingChanged(tabId, false)
             return true
         }
 
+        onLoadingChanged(tabId, false)
         return try {
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -221,6 +224,13 @@ class NavWebViewClient(
         } else {
             "Unable to connect"
         }
+        // Skip aborted navigations (e.g., user tapped another link quickly before previous load settled)
+        if (errorDesc.contains("ERR_ABORTED", ignoreCase = true) ||
+            errorDesc.contains("ERR_BLOCKED_BY_CLIENT", ignoreCase = true)
+        ) {
+            onLoadingChanged(tabId, false)
+            return
+        }
         onLoadingChanged(tabId, false)
         // Render a clean Cyan-Blue offline/retry screen instead of leaving a dead white page
         val safeUrlHtml = failedUrl
@@ -296,9 +306,20 @@ class NavWebViewClient(
         val js = """
             (function() {
               if (document.getElementById('navai-force-dark-style')) return;
+              try {
+                var csMeta = document.querySelector('meta[name="color-scheme"]');
+                if (csMeta && /dark/i.test(csMeta.content || '')) return;
+                var bg = getComputedStyle(document.body || document.documentElement).backgroundColor || '';
+                var m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/);
+                if (m) {
+                  var alpha = m[4] === undefined ? 1 : parseFloat(m[4]);
+                  var lum = (0.299 * +m[1] + 0.587 * +m[2] + 0.114 * +m[3]);
+                  if (alpha > 0.2 && lum < 95) return;
+                }
+              } catch(e) {}
               var style = document.createElement('style');
               style.id = 'navai-force-dark-style';
-              style.textContent = 'html { filter: invert(0.92) hue-rotate(180deg) !important; background: #000 !important; } img, video, picture, canvas, svg { filter: invert(1) hue-rotate(180deg) !important; }';
+              style.textContent = 'html { filter: invert(0.92) hue-rotate(180deg) !important; background: #121212 !important; } img, video, picture, canvas, svg { filter: invert(1) hue-rotate(180deg) !important; }';
               (document.head || document.documentElement).appendChild(style);
             })();
         """.trimIndent()

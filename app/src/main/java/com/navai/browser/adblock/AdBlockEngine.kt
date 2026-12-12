@@ -126,6 +126,56 @@ class AdBlockEngine {
         }
     }
 
+    private val customCosmeticRules = ConcurrentHashMap<String, MutableSet<String>>()
+
+    fun addCustomCosmeticRule(pageUrlOrHost: String?, selector: String): String {
+        val host = extractHost(pageUrlOrHost) ?: return getCustomCosmeticRulesJson()
+        val cleanSelector = selector.trim()
+        if (cleanSelector.isBlank() || cleanSelector.length > 200) return getCustomCosmeticRulesJson()
+        if (isSafeGovernmentDomain(host)) return getCustomCosmeticRulesJson()
+        val set = customCosmeticRules.computeIfAbsent(host) { ConcurrentHashMap.newKeySet() }
+        set.add(cleanSelector)
+        return getCustomCosmeticRulesJson()
+    }
+
+    fun getCosmeticCssForPage(pageUrlOrHost: String?): String {
+        val host = extractHost(pageUrlOrHost) ?: return ""
+        val selectors = customCosmeticRules[host] ?: return ""
+        if (selectors.isEmpty()) return ""
+        return selectors.joinToString(", ") + " { display: none !important; }"
+    }
+
+    fun getCustomCosmeticRulesJson(): String {
+        val root = org.json.JSONObject()
+        customCosmeticRules.forEach { (host, sels) ->
+            if (sels.isNotEmpty()) {
+                val arr = org.json.JSONArray()
+                sels.forEach { arr.put(it) }
+                root.put(host, arr)
+            }
+        }
+        return root.toString()
+    }
+
+    fun loadCustomCosmeticRulesJson(raw: String) {
+        if (raw.isBlank() || raw == "{}") return
+        runCatching {
+            val obj = org.json.JSONObject(raw)
+            customCosmeticRules.clear()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val host = keys.next()
+                val arr = obj.optJSONArray(host) ?: continue
+                val set = ConcurrentHashMap.newKeySet<String>()
+                for (i in 0 until arr.length()) {
+                    val sel = arr.optString(i).trim()
+                    if (sel.isNotBlank()) set.add(sel)
+                }
+                if (set.isNotEmpty()) customCosmeticRules[host] = set
+            }
+        }
+    }
+
     fun getBlockedCountForTab(tabId: String): Int = tabCounts[tabId]?.get() ?: 0
 
     fun getLoadedRuleCount(): Int = blockedHosts.size

@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">NavAI Browser</string>
     <string name="app_tagline">Fast, Private Chromium Browser</string>
+    <string name="widget_navai_label">NavAI Search + AI</string>
+    <string name="widget_navai_description">Quick search, AI Automation, and Private Tab shortcut for NavAI Browser</string>
 </resources>
