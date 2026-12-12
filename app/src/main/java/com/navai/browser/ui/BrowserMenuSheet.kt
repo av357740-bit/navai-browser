@@ -22,11 +22,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChromeReaderMode
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.History
@@ -40,7 +40,6 @@ import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -66,7 +65,7 @@ import com.navai.browser.engine.BrowserTab
 
 /**
  * Clean Quetta-inspired 3-card rounded 3-dot Menu styled in NavAI Cyan-Sky-Blue.
- * Strictly excludes Email Mask and Extensions per user preference.
+ * Strictly excludes Video Detector, Booklist, Email Mask, and Extensions per user preference.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,7 +74,6 @@ fun BrowserMenuSheet(
     isBookmarked: Boolean,
     forceDarkEnabled: Boolean,
     pageZoomPercent: Int = 100,
-    detectedMediaCount: Int = 0,
     onDismiss: () -> Unit,
     onGoBack: () -> Unit,
     onGoForward: () -> Unit,
@@ -119,7 +117,7 @@ fun BrowserMenuSheet(
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 26.dp)
         ) {
-            // CARD 1: 4 Quick Tiles (Bookmarks, History, Downloads, Photo Resizer) + Settings Row
+            // CARD 1: 4 Quick Tiles (Favorites, History, Downloads, Resizer) + Settings Row
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = cardColor,
@@ -133,8 +131,8 @@ fun BrowserMenuSheet(
                             .padding(horizontal = 8.dp, vertical = 14.dp)
                     ) {
                         MenuQuickTile(
-                            icon = Icons.Default.Bookmarks,
-                            label = "Bookmarks",
+                            icon = Icons.Default.Favorite,
+                            label = "Favorites",
                             tint = accentCyan,
                             modifier = Modifier.weight(1f),
                             onClick = { onOpenBookmarks(); onDismiss() }
@@ -180,7 +178,6 @@ fun BrowserMenuSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // Site Header with Domain + Shield + Share
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -216,7 +213,7 @@ fun BrowserMenuSheet(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Shield,
-                                contentDescription = "Shield & AdBlock",
+                                contentDescription = "Privacy Shield",
                                 tint = accentCyan,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -238,7 +235,6 @@ fun BrowserMenuSheet(
 
                     HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
 
-                    // Translate to Hindi
                     MenuCardRow(
                         icon = Icons.Default.Translate,
                         label = "Translate to Hindi",
@@ -247,7 +243,6 @@ fun BrowserMenuSheet(
                         onClick = { onTranslateHindi(); onDismiss() }
                     )
 
-                    // Show Reader
                     MenuCardRow(
                         icon = Icons.Default.ChromeReaderMode,
                         label = "Show Reader",
@@ -256,31 +251,7 @@ fun BrowserMenuSheet(
                         onClick = { onToggleReaderMode(); onDismiss() }
                     )
 
-                    // Detected Videos
-                    MenuCardRow(
-                        icon = Icons.Default.SmartDisplay,
-                        label = "Detected Videos",
-                        iconTint = accentCyan,
-                        trailing = {
-                            if (detectedMediaCount > 0) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = accentCyan.copy(alpha = 0.18f)
-                                ) {
-                                    Text(
-                                        text = "$detectedMediaCount found",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = accentCyan,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                        },
-                        onClick = { onOpenShieldAndMedia(); onDismiss() }
-                    )
-
-                    // Page Zoom (inline Quetta-style - / 100% / + stepper)
+                    // Inline Page Zoom stepper (- / 100% / +)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -336,7 +307,6 @@ fun BrowserMenuSheet(
                         }
                     }
 
-                    // Find on Page
                     MenuCardRow(
                         icon = Icons.Default.FindInPage,
                         label = "Find on Page",
@@ -345,7 +315,6 @@ fun BrowserMenuSheet(
                         onClick = { onFindInPage(); onDismiss() }
                     )
 
-                    // Request Desktop Site
                     MenuCardRow(
                         icon = Icons.Default.DesktopWindows,
                         label = if (tab.isDesktopMode) "Desktop Site (Active)" else "Request Desktop Site",
@@ -363,7 +332,6 @@ fun BrowserMenuSheet(
                         onClick = { onToggleDesktopSite(); onDismiss() }
                     )
 
-                    // Form Recipes (0 AI Tokens)
                     MenuCardRow(
                         icon = Icons.Default.Bolt,
                         label = "Form Recipes (0 AI Tokens)",
@@ -371,7 +339,6 @@ fun BrowserMenuSheet(
                         onClick = { onOpenFormRecipes(); onDismiss() }
                     )
 
-                    // Offline Save / PDF / Private Bookmark compact row when viewing a web page
                     if (isWebPage) {
                         HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
                         Row(
@@ -403,7 +370,7 @@ fun BrowserMenuSheet(
                 }
             }
 
-            // CARD 3: Bottom Compact Action Bar (Forward, Bookmark, Incognito, Vault, Reload)
+            // CARD 3: Bottom Compact Action Bar (Forward, Favorite, Incognito, Vault, Reload)
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = cardColor,
@@ -433,7 +400,7 @@ fun BrowserMenuSheet(
                     ) {
                         Icon(
                             imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                            contentDescription = if (isBookmarked) "Remove Bookmark" else "Add Bookmark",
+                            contentDescription = if (isBookmarked) "Remove Favorite" else "Add Favorite",
                             tint = if (isBookmarked) accentCyan else MaterialTheme.colorScheme.onSurface
                         )
                     }

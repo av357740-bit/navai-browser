@@ -1,14 +1,19 @@
 (function () {
-  if (window.__NAVAI_DOM_BRIDGE__) return;
+  if (window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.version === '1.2.0') return;
 
   const STYLE_ID = 'navai-bridge-styles';
   const ACTIVE_CLASS = 'navai-active-highlight';
   const PAUSE_CLASS = 'navai-human-pause-highlight';
 
   const FINAL_ACTION_REGEX =
-    /(submit|pay\b|pay now|payment|proceed to pay|final|lock|confirm|verify\s*otp|delete|भुगतान|सबमिट|अंतिम|लॉक)/i;
+    /(final\s*submit|submit\s*application|submit\s*form|\bsubmit\b|pay\b|pay\s*now|payment|proceed\s*to\s*pay|make\s*payment|lock\s*application|\bfinal\b|verify\s*otp|delete\s*application|भुगतान|अंतिम\s*सबमिट|सबमिट|लॉक)/i;
+  const SAFE_NEXT_REGEX =
+    /(save\s*(&|and)\s*next|save\s*(&|and)\s*continue|\bnext\b|\bcontinue\b|next\s*step|next\s*page|proceed\s*to\s*step|आगे\s*बढ़ें|अगला)/i;
   const OTP_OR_PIN_REGEX = /(otp|one[-_ ]?time|mpin|tpin|(?:^|[^a-z])pin(?:$|[^a-z])|cvv|cvc|card.?num|upi.?id|vpa)/i;
   const CAPTCHA_REGEX = /(captcha|security\s*code|verification\s*code|word\s*verification|कैप्चा)/i;
+
+  const ASSISTANT_GUIDANCE =
+    'Use browser_fill_page_batch or browser_execute_page_workflow to fill all safe fields in one call. Continue across multi-page forms automatically, and ALWAYS pause via browser_request_human_permission before CAPTCHA, OTP, file/photo upload, or Final Submit.';
 
   function ensureStyles(doc) {
     if (!doc || doc.getElementById(STYLE_ID)) return;
@@ -18,17 +23,17 @@
       .${ACTIVE_CLASS} {
         outline: 3px solid #00D4FF !important;
         outline-offset: 2px !important;
-        box-shadow: 0 0 0 4px rgba(0, 212, 255, 0.25) !important;
+        box-shadow: 0 0 0 4px rgba(0, 212, 255, 0.28) !important;
         transition: outline 150ms ease, box-shadow 150ms ease !important;
       }
       @keyframes navaiPulseGreen {
-        0%, 100% { box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.35); }
-        50% { box-shadow: 0 0 0 8px rgba(16, 185, 129, 0.65); }
+        0%, 100% { box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.38); }
+        50% { box-shadow: 0 0 0 9px rgba(16, 185, 129, 0.72); }
       }
       .${PAUSE_CLASS} {
         outline: 3px solid #10B981 !important;
         outline-offset: 2px !important;
-        animation: navaiPulseGreen 1.2s ease-in-out infinite !important;
+        animation: navaiPulseGreen 1.15s ease-in-out infinite !important;
       }
     `;
     (doc.head || doc.documentElement).appendChild(style);
@@ -60,11 +65,18 @@
     return rect.width > 0 && rect.height > 0;
   }
 
+  function cssEscapeSafe(val) {
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+      return CSS.escape(val);
+    }
+    return String(val).replace(/([^\w-])/g, '\\$1');
+  }
+
   function extractLabel(el) {
     const doc = el.ownerDocument || document;
     if (el.id) {
       try {
-        const linked = doc.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        const linked = doc.querySelector(`label[for="${cssEscapeSafe(el.id)}"]`);
         if (linked && linked.textContent.trim()) return linked.textContent.trim().replace(/\s+/g, ' ');
       } catch (_) {}
     }
@@ -81,7 +93,6 @@
       if (refEl && refEl.textContent.trim()) return refEl.textContent.trim().replace(/\s+/g, ' ');
     }
 
-    // Preceding table cell (common in Indian NIC / RTPS / e-District portals)
     const td = el.closest('td');
     if (td && td.previousElementSibling) {
       const prevText = td.previousElementSibling.textContent.trim().replace(/\s+/g, ' ');
@@ -89,7 +100,7 @@
     }
 
     if (el.placeholder && el.placeholder.trim()) return el.placeholder.trim();
-    if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') {
+    if (el.tagName === 'BUTTON' || el.tagName === 'A' || el.getAttribute('role') === 'button') {
       const txt = (el.textContent || el.value || '').trim().replace(/\s+/g, ' ');
       if (txt) return txt;
     }
@@ -117,13 +128,25 @@
     return { manualOnly: false, manualReason: null };
   }
 
+  function isFinalSubmitElement(el, label) {
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    const descriptor = `${label} ${el.value || ''} ${el.id || ''} ${el.name || ''} ${el.textContent || ''}`.trim();
+    if (FINAL_ACTION_REGEX.test(descriptor)) return true;
+    if (type === 'submit' && !SAFE_NEXT_REGEX.test(descriptor)) return true;
+    return false;
+  }
+
   function findElementByNavaiId(navaiId) {
     const docs = getAccessibleDocuments();
+    let fallback = null;
     for (const doc of docs) {
-      const el = doc.querySelector(`[data-navai-id="${CSS.escape(navaiId)}"]`);
-      if (el) return el;
+      const matches = doc.querySelectorAll(`[data-navai-id="${cssEscapeSafe(navaiId)}"]`);
+      for (const el of matches) {
+        if (isElementVisible(el)) return el;
+        if (!fallback) fallback = el;
+      }
     }
-    return null;
+    return fallback;
   }
 
   function clearAllHighlights() {
@@ -144,7 +167,9 @@
     try {
       el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
     } catch (_) {
-      el.scrollIntoView();
+      try {
+        el.scrollIntoView();
+      } catch (__) {}
     }
   }
 
@@ -183,14 +208,16 @@
     el.dispatchEvent(new Event('focus', { bubbles: true }));
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' }));
+    try {
+      el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' }));
+    } catch (_) {}
     el.dispatchEvent(new Event('blur', { bubbles: true }));
   }
 
   function collectValidationErrors() {
     const errors = [];
     const selector =
-      '.error, .invalid-feedback, .field-validation-error, .text-danger, [role="alert"], .alert-danger';
+      '.error, .invalid-feedback, .field-validation-error, .text-danger, [role="alert"], .alert-danger, .alert-warning';
     getAccessibleDocuments().forEach((doc) => {
       doc.querySelectorAll(selector).forEach((el) => {
         if (!isElementVisible(el)) return;
@@ -203,14 +230,37 @@
     return errors.slice(0, 15);
   }
 
-  function getFormSnapshot(options) {
+  function detectStepHeading() {
+    const candidates = document.querySelectorAll(
+      'h1, h2, h3, .step.active, .wizard-step.active, [aria-current="step"], .page-title, legend'
+    );
+    const parts = [];
+    candidates.forEach((el) => {
+      if (!isElementVisible(el)) return;
+      const t = (el.textContent || '').trim().replace(/\s+/g, ' ');
+      if (t && t.length <= 120 && !parts.includes(t)) {
+        parts.push(t);
+      }
+    });
+    return parts.slice(0, 3).join(' · ');
+  }
+
+  function getScreenState(options) {
     const includeButtons = options?.includeButtons !== false;
+    const maxTextChars = Math.min(Math.max(Number(options?.maxTextChars) || 1600, 300), 4000);
     const docs = getAccessibleDocuments();
     let counter = 0;
     const fields = [];
+    const buttons = [];
     const selector = includeButtons
-      ? 'input, select, textarea, button, a[role="button"], [role="combobox"], [role="radio"], [role="checkbox"]'
+      ? 'input, select, textarea, button, a[role="button"], a.btn, input[type="button"], input[type="submit"], [role="combobox"], [role="radio"], [role="checkbox"]'
       : 'input, select, textarea, [role="combobox"], [role="radio"], [role="checkbox"]';
+
+    docs.forEach((doc) => {
+      doc.querySelectorAll('[data-navai-id]').forEach((oldEl) => {
+        oldEl.removeAttribute('data-navai-id');
+      });
+    });
 
     docs.forEach((doc, frameIndex) => {
       doc.querySelectorAll(selector).forEach((el) => {
@@ -223,6 +273,7 @@
         const type = (el.getAttribute('type') || el.getAttribute('role') || tag).toLowerCase();
         const label = extractLabel(el).slice(0, 120);
         const restriction = classifyManualRestriction(el, label);
+        const isButtonLike = tag === 'button' || tag === 'a' || type === 'button' || type === 'submit';
 
         const entry = {
           navaiId,
@@ -239,7 +290,11 @@
           ...(frameIndex > 0 ? { inIframe: true } : {}),
         };
 
-        if (tag === 'select') {
+        if (isButtonLike) {
+          entry.isFinalSubmit = isFinalSubmitElement(el, label);
+          entry.isSafeNext = SAFE_NEXT_REGEX.test(label) && !entry.isFinalSubmit;
+          buttons.push(entry);
+        } else if (tag === 'select') {
           entry.options = Array.from(el.options || [])
             .slice(0, 120)
             .map((opt) => ({
@@ -247,30 +302,48 @@
               label: (opt.textContent || '').trim(),
               selected: opt.selected,
             }));
+          fields.push(entry);
         } else if (type === 'checkbox' || type === 'radio') {
           entry.checked = Boolean(el.checked);
           if (el.value) entry.optionValue = el.value;
-        } else if (!restriction.manualOnly && type !== 'password' && tag !== 'button' && tag !== 'a') {
-          entry.currentValue = String(el.value || '').slice(0, 120);
+          fields.push(entry);
+        } else {
+          if (!restriction.manualOnly && type !== 'password') {
+            entry.currentValue = String(el.value || '').slice(0, 120);
+          }
+          fields.push(entry);
         }
-
-        fields.push(entry);
       });
     });
 
+    const rawText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
+    const refMatches = rawText.match(/\b(?:BRCCO|RTPS|NSP|SSC|APP|REF|ACK)[-\/A-Z0-9]{4,24}\b/g) || [];
+    const combinedAll = fields.concat(buttons);
+
     return {
       ok: true,
+      version: '1.2.0',
       url: window.location.href,
       title: document.title,
-      fieldsCount: fields.length,
-      fields,
+      readyState: document.readyState,
+      stepHeading: detectStepHeading(),
+      fieldsCount: combinedAll.length,
+      fields: combinedAll,
+      inputFieldsCount: fields.length,
+      buttonsCount: buttons.length,
+      manualOnlyFields: fields
+        .filter((f) => f.manualOnly)
+        .map((f) => ({ navaiId: f.navaiId, label: f.label, reason: f.manualReason })),
       validationErrors: collectValidationErrors(),
+      referenceNumbers: Array.from(new Set(refMatches)).slice(0, 5),
+      textSummary: rawText.slice(0, maxTextChars),
+      assistantGuidance: ASSISTANT_GUIDANCE,
     };
   }
 
   function fillFields(actions) {
     if (!Array.isArray(actions)) {
-      return { ok: false, error: 'actions must be an array', results: [] };
+      return { ok: false, error: 'fields must be an array', results: [] };
     }
 
     const results = [];
@@ -312,7 +385,23 @@
 
       highlightElement(el, 'active');
 
-      if (type === 'checkbox') {
+      if (tag === 'select') {
+        const target = String(rawValue || '').trim();
+        const targetLower = target.toLowerCase();
+        const options = Array.from(el.options || []);
+        const matched =
+          options.find((o) => o.value === target) ||
+          options.find((o) => (o.textContent || '').trim().toLowerCase() === targetLower) ||
+          options.find((o) => (o.textContent || '').trim().toLowerCase().includes(targetLower));
+        if (matched) {
+          setNativeValue(el, matched.value);
+          matched.selected = true;
+          dispatchHumanEvents(el);
+          results.push({ navaiId, label, status: 'filled', selectedLabel: (matched.textContent || '').trim() });
+        } else {
+          results.push({ navaiId, label, status: 'option_not_found' });
+        }
+      } else if (type === 'checkbox') {
         const desired = String(rawValue).toLowerCase() === 'true' || rawValue === true || rawValue === '1';
         el.checked = desired;
         dispatchHumanEvents(el);
@@ -336,6 +425,7 @@
       ok: true,
       filledCount,
       results,
+      validationErrors: collectValidationErrors(),
       ...(pauseRequested ? { requiresHumanPause: true, pause: pauseRequested } : {}),
     };
   }
@@ -366,7 +456,7 @@
       const targetLower = target.toLowerCase();
       const options = Array.from(el.options || []);
 
-      let matched =
+      const matched =
         options.find((o) => o.value === target) ||
         options.find((o) => (o.textContent || '').trim().toLowerCase() === targetLower) ||
         options.find((o) => (o.textContent || '').trim().toLowerCase().includes(targetLower));
@@ -386,7 +476,7 @@
       matched.selected = true;
       dispatchHumanEvents(el);
 
-      const timeoutBudget = Math.min(Math.max(Number(waitMs) || 4000, 300), 4000);
+      const timeoutBudget = Math.min(Math.max(Number(waitMs) || 4500, 300), 5000);
       const observers = [];
       let settled = false;
 
@@ -435,9 +525,7 @@
             (m) =>
               m.target?.nodeName === 'SELECT' ||
               (m.addedNodes &&
-                Array.from(m.addedNodes).some(
-                  (n) => n.nodeName === 'OPTION' || n.nodeName === 'SELECT'
-                ))
+                Array.from(m.addedNodes).some((n) => n.nodeName === 'OPTION' || n.nodeName === 'SELECT'))
           );
           if (selectChanged) {
             if (debounceTimer) clearTimeout(debounceTimer);
@@ -461,7 +549,6 @@
 
     const label = extractLabel(el);
     const type = (el.getAttribute('type') || '').toLowerCase();
-    const descriptor = `${label} ${el.value || ''} ${el.id || ''} ${el.name || ''}`;
 
     if (type === 'file') {
       highlightElement(el, 'pause');
@@ -478,17 +565,17 @@
       };
     }
 
-    if (type === 'submit' || FINAL_ACTION_REGEX.test(descriptor)) {
+    if (isFinalSubmitElement(el, label)) {
       highlightElement(el, 'pause');
       return {
         ok: true,
         clicked: false,
         requiresHumanPause: true,
         pause: {
-          reason: 'PAYMENT_OR_SUBMIT',
+          reason: 'FINAL_SUBMIT_CONFIRMATION',
           targetNavaiId: navaiId,
           label,
-          message: `सुरक्षा रोक: "${label}" बटन को कृपया फॉर्म जांचकर स्वयं क्लिक करें।`,
+          message: `सुरक्षा रोक: "${label}" फाइनल सबमिट/पेमेंट बटन को कृपया फॉर्म जांचकर स्वयं क्लिक करें।`,
         },
       };
     }
@@ -498,14 +585,71 @@
     return { ok: true, clicked: true, navaiId, label };
   }
 
-  function scrollAndRead(direction) {
-    const step = Math.round(window.innerHeight * 0.75);
+  async function executePageWorkflow(plan) {
+    const summary = {
+      ok: true,
+      fillResult: null,
+      dropdownResults: [],
+      clickResult: null,
+      requiresHumanPause: false,
+      pause: null,
+    };
+
+    if (Array.isArray(plan?.fill) && plan.fill.length > 0) {
+      const fRes = fillFields(plan.fill);
+      summary.fillResult = fRes;
+      if (fRes.requiresHumanPause) {
+        summary.requiresHumanPause = true;
+        summary.pause = fRes.pause;
+      }
+    }
+
+    if (Array.isArray(plan?.dropdowns) && plan.dropdowns.length > 0) {
+      for (const dd of plan.dropdowns) {
+        const navaiId = dd?.navaiId || dd?.id;
+        const val = dd?.valueOrLabel || dd?.value || dd?.option;
+        const waitMs = dd?.waitMs || 3500;
+        if (!navaiId || !val) continue;
+        const dRes = await selectDropdown(navaiId, val, waitMs);
+        summary.dropdownResults.push(dRes);
+      }
+    }
+
+    if (plan?.clickNextId && !summary.requiresHumanPause) {
+      const cRes = clickElement(plan.clickNextId);
+      summary.clickResult = cRes;
+      if (cRes.requiresHumanPause) {
+        summary.requiresHumanPause = true;
+        summary.pause = cRes.pause;
+      }
+    }
+
+    return summary;
+  }
+
+  function scrollAndRead(direction, navaiIdOrAmount, maybeAmountPx) {
+    let navaiId = null;
+    let amountPx = Math.round(window.innerHeight * 0.75);
+
+    if (typeof navaiIdOrAmount === 'string' && navaiIdOrAmount.trim()) {
+      navaiId = navaiIdOrAmount.trim();
+      if (typeof maybeAmountPx === 'number' && maybeAmountPx > 0) amountPx = maybeAmountPx;
+    } else if (typeof navaiIdOrAmount === 'number' && navaiIdOrAmount > 0) {
+      amountPx = navaiIdOrAmount;
+    }
+
     switch (direction) {
+      case 'element':
+        if (navaiId) {
+          const el = findElementByNavaiId(navaiId);
+          if (el) highlightElement(el, 'active');
+        }
+        break;
       case 'down':
-        window.scrollBy({ top: step, behavior: 'smooth' });
+        window.scrollBy({ top: amountPx, behavior: 'smooth' });
         break;
       case 'up':
-        window.scrollBy({ top: -step, behavior: 'smooth' });
+        window.scrollBy({ top: -amountPx, behavior: 'smooth' });
         break;
       case 'top':
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -518,14 +662,15 @@
     }
 
     const rawText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
-    const refMatches = rawText.match(/\b(?:BRCCO|RTPS|NSP|SSC|APP|REF)[-\/A-Z0-9]{4,24}\b/g) || [];
+    const refMatches = rawText.match(/\b(?:BRCCO|RTPS|NSP|SSC|APP|REF|ACK)[-\/A-Z0-9]{4,24}\b/g) || [];
 
     return {
       ok: true,
       url: window.location.href,
       title: document.title,
+      stepHeading: detectStepHeading(),
       scrollY: Math.round(window.scrollY),
-      textSummary: rawText.slice(0, 1800),
+      textSummary: rawText.slice(0, 2000),
       validationErrors: collectValidationErrors(),
       referenceNumbers: Array.from(new Set(refMatches)).slice(0, 5),
     };
@@ -539,11 +684,14 @@
   }
 
   window.__NAVAI_DOM_BRIDGE__ = {
-    version: '1.0.0',
-    getFormSnapshot,
+    version: '1.2.0',
+    getScreenState,
+    getFormSnapshot: getScreenState,
+    fillPageBatch: fillFields,
     fillFields,
     selectDropdown,
     clickElement,
+    executePageWorkflow,
     scrollAndRead,
     highlightForHuman,
     clearAllHighlights,

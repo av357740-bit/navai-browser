@@ -2,12 +2,16 @@ package com.navai.browser.mcp
 
 import com.navai.browser.core.BrandConfig
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -16,11 +20,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * OkHttp WebSocket client connecting NavAI Browser to the free Cloudflare Workers
- * or Node.js Stateless MCP Relay.
+ * OkHttp WebSocket + REST client connecting NavAI Browser to the zero-Firebase
+ * Cloudflare Workers SQLite Bridge (with WebSocket Hibernation) or Backup Node Relay.
  *
- * Strict Zero-PII: Never persists tokens, never logs field values, and immediately
- * revokes its ephemeral session token on 1-tap STOP.
+ * Strict Zero-PII: Never transmits or logs personal form data to bridge storage.
  */
 class McpRelayClient(
     private val scope: CoroutineScope,
@@ -28,6 +31,8 @@ class McpRelayClient(
     private val onToolCall: (requestId: String, toolName: String, args: JSONObject) -> Unit,
     private val onConnectionStateChanged: (connected: Boolean, statusNote: String?) -> Unit
 ) {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .pingInterval(25, TimeUnit.SECONDS)
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -47,6 +52,20 @@ class McpRelayClient(
     private var reconnectJob: Job? = null
     private var reconnectAttempt: Int = 0
 
+    fun connectWithDevice(bridgeBaseUrl: String, deviceId: String, deviceSecret: String) {
+        val wsUrlResult = McpProtocolHelper.buildDeviceWebSocketUrl(bridgeBaseUrl, deviceId, deviceSecret)
+        val wsUrl = wsUrlResult.getOrElse { err ->
+            onConnectionStateChanged(false, err.message ?: "Invalid Bridge URL")
+            return
+        }
+        disconnectInternal(sendRevoke = false)
+        userStopped.set(false)
+        activeWsUrl = wsUrl
+        activeToken = ""
+        reconnectAttempt = 0
+        openSocket(wsUrl)
+    }
+
     fun connect(relayBaseUrl: String, deviceKey: String? = null) {
         val wsUrlResult = McpProtocolHelper.buildRelayWebSocketUrl(relayBaseUrl, deviceKey)
         val wsUrl = wsUrlResult.getOrElse { err ->
@@ -62,12 +81,164 @@ class McpRelayClient(
         openSocket(wsUrl)
     }
 
+    suspend fun createConnectorOnBridge(
+        bridgeBaseUrl: String,
+        deviceId: String,
+        deviceSecret: String,
+        label: String,
+        modelHint: String
+    ): Result<SavedAiConnector> = withContext(Dispatchers.IO) {
+        runCatching {
+            val origin = McpProtocolHelper.normalizeHttpBaseUrl(bridgeBaseUrl)
+            val payload = JSONObject()
+                .put("label", label)
+                .put("modelHint", modelHint)
+                .toString()
+            val req = Request.Builder()
+                .url("$origin/api/device/connectors/create")
+                .header("X-Device-Id", deviceId)
+                .header("X-Device-Secret", deviceSecret)
+                .header("X-NavAI-Client", "NavAI-Android-v${BrandConfig.VERSION_NAME}")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Bridge returned HTTP ${resp.code}: $raw")
+                }
+                val json = JSONObject(raw)
+                McpProtocolHelper.hydrateConnectorUrls(origin, SavedAiConnector.fromJson(json))
+            }
+        }
+    }
+
+    suspend fun listConnectorsOnBridge(
+        bridgeBaseUrl: String,
+        deviceId: String,
+        deviceSecret: String
+    ): Result<BridgeConnectorsSnapshot> = withContext(Dispatchers.IO) {
+        runCatching {
+            val origin = McpProtocolHelper.normalizeHttpBaseUrl(bridgeBaseUrl)
+            val req = Request.Builder()
+                .url("$origin/api/device/connectors/list")
+                .header("X-Device-Id", deviceId)
+                .header("X-Device-Secret", deviceSecret)
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Bridge returned HTTP ${resp.code}")
+                }
+                val json = JSONObject(raw)
+                val quotaObj = json.optJSONObject("dailyQuota")
+                val used = quotaObj?.optInt("used", 0) ?: 0
+                val limit = quotaObj?.optInt("limit", 400) ?: 400
+                val arr = json.optJSONArray("connectors")
+                val items = mutableListOf<SavedAiConnector>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        items.add(McpProtocolHelper.hydrateConnectorUrls(origin, SavedAiConnector.fromJson(obj)))
+                    }
+                }
+                BridgeConnectorsSnapshot(
+                    online = json.optBoolean("online", false),
+                    dailyQuotaUsed = used,
+                    dailyQuotaLimit = limit,
+                    connectors = items
+                )
+            }
+        }
+    }
+
+    suspend fun terminateConnectorOnBridge(
+        bridgeBaseUrl: String,
+        deviceId: String,
+        deviceSecret: String,
+        connectorId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val origin = McpProtocolHelper.normalizeHttpBaseUrl(bridgeBaseUrl)
+            val req = Request.Builder()
+                .url("$origin/api/device/connectors/$connectorId")
+                .header("X-Device-Id", deviceId)
+                .header("X-Device-Secret", deviceSecret)
+                .delete()
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Terminate failed: HTTP ${resp.code}")
+                }
+            }
+        }
+    }
+
+    suspend fun renameConnectorOnBridge(
+        bridgeBaseUrl: String,
+        deviceId: String,
+        deviceSecret: String,
+        connectorId: String,
+        newLabel: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val origin = McpProtocolHelper.normalizeHttpBaseUrl(bridgeBaseUrl)
+            val payload = JSONObject().put("label", newLabel).toString()
+            val req = Request.Builder()
+                .url("$origin/api/device/connectors/$connectorId/rename")
+                .header("X-Device-Id", deviceId)
+                .header("X-Device-Secret", deviceSecret)
+                .patch(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Rename failed: HTTP ${resp.code}")
+                }
+            }
+        }
+    }
+
+    suspend fun rotateConnectorOnBridge(
+        bridgeBaseUrl: String,
+        deviceId: String,
+        deviceSecret: String,
+        connectorId: String
+    ): Result<RotatedConnectorToken> = withContext(Dispatchers.IO) {
+        runCatching {
+            val origin = McpProtocolHelper.normalizeHttpBaseUrl(bridgeBaseUrl)
+            val req = Request.Builder()
+                .url("$origin/api/device/connectors/$connectorId/rotate")
+                .header("X-Device-Id", deviceId)
+                .header("X-Device-Secret", deviceSecret)
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Rotate failed: HTTP ${resp.code}")
+                }
+                val json = JSONObject(raw)
+                RotatedConnectorToken(
+                    id = json.optString("id", connectorId),
+                    bearerToken = json.optString("bearerToken", ""),
+                    tokenPrefix = json.optString("tokenPrefix", ""),
+                    mcpUrlWithKey = json.optString("mcpUrlWithKey", "")
+                )
+            }
+        }
+    }
+
     fun sendToolResult(envelopeJson: String): Boolean {
         return webSocket?.send(envelopeJson) ?: false
     }
 
     /**
-     * Emergency STOP: revokes relay token and tears down socket immediately (<100ms).
+     * Emergency STOP: revokes/closes live socket immediately (<100ms).
      */
     fun revokeAndDisconnect() {
         userStopped.set(true)
@@ -83,7 +254,7 @@ class McpRelayClient(
 
     private fun openSocket(wsUrl: String) {
         if (userStopped.get()) return
-        onConnectionStateChanged(false, "Connecting to MCP Relay...")
+        onConnectionStateChanged(false, "Connecting to Live AI Bridge...")
 
         val request = Request.Builder()
             .url(wsUrl)
@@ -97,24 +268,22 @@ class McpRelayClient(
                     return
                 }
                 reconnectAttempt = 0
-                val hello = JSONObject().apply {
-                    put("type", "hello")
-                    if (activeToken.isNotBlank()) {
-                        put("token", activeToken)
-                    }
-                }
-                socket.send(hello.toString())
                 startHeartbeat(socket)
             }
 
             override fun onMessage(socket: WebSocket, text: String) {
                 if (userStopped.get()) return
+                if (text == "pong") return
                 val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
                 when (msg.optString("type")) {
+                    "bridge_connected" -> {
+                        onConnectionStateChanged(true, null)
+                    }
+
                     "session_ready" -> {
                         val pairingCode = msg.optString("pairingCode", "")
                         val token = msg.optString("token", "")
-                        val mcpPath = msg.optString("mcpPath", "/mcp")
+                        val mcpPath = msg.optString("mcpPath", "/api/mcp")
                         activeToken = token
                         onSessionReady(pairingCode, token, mcpPath)
                         onConnectionStateChanged(true, null)
@@ -148,14 +317,14 @@ class McpRelayClient(
             override fun onClosed(socket: WebSocket, code: Int, reason: String) {
                 heartbeatJob?.cancel()
                 if (!userStopped.get()) {
-                    scheduleReconnect("Relay disconnected. Reconnecting...")
+                    scheduleReconnect("Bridge disconnected. Reconnecting...")
                 }
             }
 
             override fun onFailure(socket: WebSocket, t: Throwable, response: Response?) {
                 heartbeatJob?.cancel()
                 if (!userStopped.get()) {
-                    scheduleReconnect("Connection interrupted (${t.message ?: "network"}). Retrying...")
+                    scheduleReconnect("Waiting for Live Bridge (${t.message ?: "offline"}). Retrying...")
                 }
             }
         })
@@ -168,7 +337,8 @@ class McpRelayClient(
             while (isActive && !userStopped.get()) {
                 delay(25_000L)
                 if (userStopped.get()) break
-                val sent = runCatching { socket.send("""{"type":"ping"}""") }.getOrDefault(false)
+                // Hibernation-friendly lightweight text ping
+                val sent = runCatching { socket.send("ping") }.getOrDefault(false)
                 if (!sent) break
             }
         }
@@ -204,3 +374,17 @@ class McpRelayClient(
         activeToken = ""
     }
 }
+
+data class BridgeConnectorsSnapshot(
+    val online: Boolean,
+    val dailyQuotaUsed: Int,
+    val dailyQuotaLimit: Int,
+    val connectors: List<SavedAiConnector>
+)
+
+data class RotatedConnectorToken(
+    val id: String,
+    val bearerToken: String,
+    val tokenPrefix: String,
+    val mcpUrlWithKey: String
+)

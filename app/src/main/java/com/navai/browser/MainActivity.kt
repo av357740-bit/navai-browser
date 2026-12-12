@@ -31,9 +31,6 @@ import com.navai.browser.engine.NavWebChromeClient
 import com.navai.browser.engine.TabManager
 import com.navai.browser.mcp.DomBridgeController
 import com.navai.browser.mcp.McpSessionManager
-import com.navai.browser.media.HlsAndVideoDownloader
-import com.navai.browser.media.MediaPlaybackController
-import com.navai.browser.media.MediaSnifferInterceptor
 import com.navai.browser.performance.MemoryPressureObserver
 import com.navai.browser.plugins.BuiltInPluginsController
 import com.navai.browser.plugins.TtsReaderManager
@@ -59,17 +56,15 @@ class MainActivity : FragmentActivity() {
     private lateinit var downloadController: DownloadController
     private lateinit var mcpSessionManager: McpSessionManager
 
-    // Phase 3 Engines
+    // Lightweight AdBlock & Built-in Utility Engines (Video sniffer bloat removed for maximum speed)
     private lateinit var adBlockEngine: AdBlockEngine
     private lateinit var adBlockInterceptor: AdBlockInterceptor
     private lateinit var filterListUpdater: FilterListUpdater
-    private lateinit var mediaSnifferInterceptor: MediaSnifferInterceptor
-    private lateinit var hlsAndVideoDownloader: HlsAndVideoDownloader
     private lateinit var userscriptEngine: UserscriptEngine
     private lateinit var ttsReaderManager: TtsReaderManager
     private lateinit var builtInPluginsController: BuiltInPluginsController
 
-    // Phase 4 Engines
+    // Offline Recipes, Sarkari Resizer & OTA Engines
     private lateinit var recipeDomBridge: DomBridgeController
     private lateinit var formRecipeRecorder: FormRecipeRecorder
     private lateinit var formRecipeRunner: FormRecipeRunner
@@ -135,6 +130,9 @@ class MainActivity : FragmentActivity() {
             context = this,
             forceDarkProvider = { latestPrefs.forceDarkWebPages },
             saveHistoryProvider = { latestPrefs.saveHistoryEnabled },
+            alwaysUseHttpsProvider = { latestPrefs.alwaysUseHttps },
+            stopAppRedirectsProvider = { latestPrefs.stopAppRedirects },
+            defaultTextZoomProvider = { latestPrefs.webTextZoomPercent },
             onRecordHistory = { title, url ->
                 lifecycleScope.launch(Dispatchers.IO) {
                     app.database.historyDao().insert(HistoryEntity(title = title, url = url))
@@ -187,10 +185,11 @@ class MainActivity : FragmentActivity() {
             context = this,
             scope = lifecycleScope,
             tabManager = tabManager,
+            settings = app.settings,
             customBlockedDomainsProvider = { latestPrefs.customBlockedDomains }
         )
 
-        // Phase 3A: Offline O(1) AdBlock Engine + FilterListUpdater
+        // Offline O(1) AdBlock Engine + FilterListUpdater
         adBlockEngine = AdBlockEngine().apply {
             setGlobalEnabled(latestPrefs.adBlockEnabled)
             setPausedSites(latestPrefs.adBlockPausedSites)
@@ -203,14 +202,7 @@ class MainActivity : FragmentActivity() {
         )
         filterListUpdater = FilterListUpdater(this, adBlockEngine)
 
-        // Phase 3B: Smart Dual-Layer Media Sniffer + Direct/HLS Downloader
-        mediaSnifferInterceptor = MediaSnifferInterceptor(
-            context = this,
-            activeTabIdProvider = { tabManager.state.value.activeTab?.id }
-        )
-        hlsAndVideoDownloader = HlsAndVideoDownloader(this, app.database.downloadDao())
-
-        // Phase 3D: Built-in Userscript Engine + 4 Zero-Bloat Mini Plugins
+        // Built-in Userscript Engine + Mini Plugins (Hindi Translate, Reader Mode, TTS)
         userscriptEngine = UserscriptEngine(
             userscriptDao = app.database.userscriptDao(),
             scope = lifecycleScope,
@@ -222,7 +214,7 @@ class MainActivity : FragmentActivity() {
         ttsReaderManager = TtsReaderManager(this)
         builtInPluginsController = BuiltInPluginsController(this, ttsReaderManager)
 
-        // Phase 4: Zero-Token Recipes, Offline Sarkari Resizer, Free GitHub OTA, & Low-RAM Hibernation
+        // Zero-Token Recipes, Offline Sarkari Resizer, Free GitHub OTA & Low-RAM Hibernation
         recipeDomBridge = DomBridgeController(this)
         formRecipeRecorder = FormRecipeRecorder(recipeDomBridge, app.database.formRecipeDao())
         formRecipeRunner = FormRecipeRunner(recipeDomBridge, app.database.formRecipeDao())
@@ -236,9 +228,7 @@ class MainActivity : FragmentActivity() {
                 val ui = mcpSessionManager.uiState.value
                 if (ui.isSessionActive) ui.authorizedTabId else null
             },
-            backgroundAudioTabProvider = {
-                if (latestPrefs.backgroundVideoAudioEnabled) tabManager.state.value.activeTab?.id else null
-            }
+            backgroundAudioTabProvider = { null }
         )
         memoryPressureObserver = MemoryPressureObserver { targetKeepLive, reason ->
             runOnUiThread {
@@ -246,15 +236,12 @@ class MainActivity : FragmentActivity() {
             }
         }.also { registerComponentCallbacks(it) }
 
-        // Plug all Phase 3 interceptors & lifecycle observers cleanly into Phase 1/2 hooks
+        // Plug lightweight interceptors & lifecycle observers cleanly (no video sniffer overhead!)
         tabManager.registerGlobalRequestInterceptor(adBlockInterceptor)
-        tabManager.registerGlobalRequestInterceptor(mediaSnifferInterceptor)
         tabManager.registerGlobalLifecycleObserver(adBlockInterceptor)
-        tabManager.registerGlobalLifecycleObserver(mediaSnifferInterceptor)
         tabManager.registerGlobalLifecycleObserver(userscriptEngine)
         tabManager.registerTabClosedListener { closedTabId ->
             adBlockInterceptor.onTabClosed(closedTabId)
-            mediaSnifferInterceptor.onTabClosed(closedTabId)
         }
 
         handleExternalIntent(intent)
@@ -275,8 +262,6 @@ class MainActivity : FragmentActivity() {
                     mcpSessionManager = mcpSessionManager,
                     adBlockEngine = adBlockEngine,
                     filterListUpdater = filterListUpdater,
-                    mediaSnifferInterceptor = mediaSnifferInterceptor,
-                    hlsAndVideoDownloader = hlsAndVideoDownloader,
                     userscriptEngine = userscriptEngine,
                     builtInPluginsController = builtInPluginsController,
                     formRecipeRecorder = formRecipeRecorder,
@@ -292,16 +277,6 @@ class MainActivity : FragmentActivity() {
                     blockedPopupUrl = blockedPopupUrlState.value,
                     onDismissBlockedPopup = { blockedPopupUrlState.value = null },
                     onRequestNotificationPermission = { ensureNotificationPermissionIfNeeded() },
-                    onEnterPipMode = {
-                        val entered = MediaPlaybackController.enterVideoPipMode(this@MainActivity)
-                        if (!entered) {
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Picture-in-Picture is not supported on this device",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    },
                     onRequestBiometricAuth = { title, subtitle, onSuccess, onFailure ->
                         BiometricVaultGuard.authenticate(
                             activity = this@MainActivity,
@@ -318,13 +293,6 @@ class MainActivity : FragmentActivity() {
                     onExitApp = { finish() }
                 )
             }
-        }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        if (latestPrefs.backgroundVideoAudioEnabled && ::tabManager.isInitialized) {
-            MediaPlaybackController.keepWebViewAudioPlayingInBackground(tabManager.getActiveWebView())
         }
     }
 

@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * Pure JVM state reducer for tab lifecycle, incognito isolation, and active tab fallback.
+ * Pure JVM state reducer for tab lifecycle, incognito isolation, parent-tab back return, and tab groups.
  * Decoupled from android.webkit.WebView so JVM unit tests verify every transition deterministically.
  */
 data class TabsState(
@@ -40,6 +40,9 @@ data class TabsState(
 
     val incognitoTabs: List<BrowserTab>
         get() = tabs.filter { it.isIncognito }
+
+    val tabGroups: Map<String, List<BrowserTab>>
+        get() = normalTabs.filter { !it.groupName.isNullOrBlank() }.groupBy { it.groupName!! }
 }
 
 object TabStateReducer {
@@ -48,13 +51,17 @@ object TabStateReducer {
         state: TabsState,
         url: String = BrandConfig.HOME_URI,
         isIncognito: Boolean = false,
-        isDesktopMode: Boolean = false
+        isDesktopMode: Boolean = false,
+        parentTabId: String? = null,
+        groupName: String? = null
     ): Pair<TabsState, BrowserTab> {
         val newTab = BrowserTab(
             url = url,
             title = if (UrlUtils.isHomeUrl(url)) "Speed Dial" else UrlUtils.extractDisplayHost(url),
             isIncognito = isIncognito,
-            isDesktopMode = isDesktopMode
+            isDesktopMode = isDesktopMode,
+            parentTabId = parentTabId,
+            groupName = if (isIncognito) null else groupName
         )
         val nextState = state.copy(
             tabs = state.tabs + newTab,
@@ -68,10 +75,20 @@ object TabStateReducer {
         return state.copy(activeTabId = tabId)
     }
 
+    fun assignGroup(state: TabsState, tabIds: Set<String>, groupName: String?): TabsState {
+        val cleanGroup = groupName?.trim()?.takeIf { it.isNotBlank() }
+        return state.copy(
+            tabs = state.tabs.map { tab ->
+                if (!tab.isIncognito && tab.id in tabIds) tab.copy(groupName = cleanGroup) else tab
+            }
+        )
+    }
+
     /**
      * Closes a tab and deterministically selects a fallback active tab.
+     * Prefers returning to parentTabId if present (critical for multi-page child-tab back flow).
      * Guarantees at least one Normal Speed Dial tab remains open.
-     * Returns whether the last Incognito tab was just closed (triggers incognito wipe).
+     * Returns (nextState, wipedLastIncognito, removed).
      */
     fun closeTab(
         state: TabsState,
@@ -92,8 +109,11 @@ object TabStateReducer {
         }
 
         val nextActiveId = if (state.activeTabId == tabId) {
-            // Prefer another tab in the same mode first, otherwise fall back to last remaining tab
-            remaining.lastOrNull { it.isIncognito == closing.isIncognito }?.id
+            val parentStillAlive = closing.parentTabId?.let { pid ->
+                remaining.firstOrNull { it.id == pid }?.id
+            }
+            parentStillAlive
+                ?: remaining.lastOrNull { it.isIncognito == closing.isIncognito }?.id
                 ?: remaining.last().id
         } else {
             state.activeTabId
@@ -136,12 +156,16 @@ object TabStateReducer {
 }
 
 /**
- * Manages live Android Chromium WebViews mapped to BrowserTab IDs with strict leak prevention.
+ * Manages live Android Chromium WebViews mapped to BrowserTab IDs with strict leak prevention,
+ * seamless child-tab Back navigation, long-press context menu, and render-crash auto-recovery.
  */
 class TabManager(
     private val context: Context,
     private val forceDarkProvider: () -> Boolean,
     private val saveHistoryProvider: () -> Boolean,
+    private val alwaysUseHttpsProvider: () -> Boolean = { false },
+    private val stopAppRedirectsProvider: () -> Boolean = { false },
+    private val defaultTextZoomProvider: () -> Int = { 100 },
     private val onRecordHistory: (title: String, url: String) -> Unit,
     private val onDownloadRequested: (
         url: String,
@@ -165,6 +189,12 @@ class TabManager(
     private val _pendingSslError = MutableStateFlow<PendingSslError?>(null)
     val pendingSslError: StateFlow<PendingSslError?> = _pendingSslError.asStateFlow()
 
+    private val _pendingContextMenu = MutableStateFlow<LinkContextMenuRequest?>(null)
+    val pendingContextMenu: StateFlow<LinkContextMenuRequest?> = _pendingContextMenu.asStateFlow()
+
+    private val _recentClosedTabs = MutableStateFlow<List<ClosedTabRecord>>(emptyList())
+    val recentClosedTabs: StateFlow<List<ClosedTabRecord>> = _recentClosedTabs.asStateFlow()
+
     private val pageZooms = mutableMapOf<String, Int>()
     private val _activePageZoom = MutableStateFlow(100)
     val activePageZoom: StateFlow<Int> = _activePageZoom.asStateFlow()
@@ -179,6 +209,10 @@ class TabManager(
 
     init {
         createNewTab(url = BrandConfig.HOME_URI, isIncognito = false)
+    }
+
+    fun dismissContextMenu() {
+        _pendingContextMenu.value = null
     }
 
     fun registerGlobalRequestInterceptor(interceptor: NetworkRequestInterceptor) {
@@ -221,21 +255,46 @@ class TabManager(
         webViews[active.id]?.settings?.textZoom = clamped
     }
 
+    fun applyDefaultTextZoomToAllWebViews(percent: Int) {
+        val clamped = percent.coerceIn(75, 200)
+        webViews.forEach { (id, wv) ->
+            if (!pageZooms.containsKey(id)) {
+                wv.settings.textZoom = clamped
+            }
+        }
+        val activeId = _state.value.activeTab?.id
+        if (activeId != null && !pageZooms.containsKey(activeId)) {
+            _activePageZoom.value = clamped
+        }
+    }
+
     fun getAllWebViews(): List<WebView> = webViews.values.toList()
 
     fun createNewTab(
         url: String = BrandConfig.HOME_URI,
         isIncognito: Boolean = false,
-        isDesktopMode: Boolean = false
+        isDesktopMode: Boolean = false,
+        parentTabId: String? = null,
+        groupName: String? = null,
+        selectImmediately: Boolean = true
     ): BrowserTab {
+        val previousActiveId = _state.value.activeTabId
         val (nextState, created) = TabStateReducer.createTab(
             state = _state.value,
             url = url,
             isIncognito = isIncognito,
-            isDesktopMode = isDesktopMode
+            isDesktopMode = isDesktopMode,
+            parentTabId = parentTabId,
+            groupName = groupName
         )
-        _state.value = nextState
-        _activePageZoom.value = pageZooms[created.id] ?: 100
+        _state.value = if (selectImmediately || previousActiveId == null) {
+            nextState
+        } else {
+            nextState.copy(activeTabId = previousActiveId)
+        }
+        if (selectImmediately) {
+            _activePageZoom.value = pageZooms[created.id] ?: defaultTextZoomProvider()
+        }
         hibernationManager.markTabTouched(created.id)
         if (!UrlUtils.isHomeUrl(url)) {
             getOrCreateWebView(created).loadUrl(url)
@@ -244,8 +303,17 @@ class TabManager(
         return created
     }
 
+    fun assignTabsToGroup(tabIds: Set<String>, groupName: String?) {
+        _state.update { TabStateReducer.assignGroup(it, tabIds, groupName) }
+    }
+
+    fun reopenRecentTab(record: ClosedTabRecord) {
+        _recentClosedTabs.update { list -> list.filterNot { it.closedAt == record.closedAt && it.url == record.url } }
+        createNewTab(url = record.url, isIncognito = false)
+    }
+
     /**
-     * Creates a real target WebView tab for JavaScript window.open() / target="_blank"
+     * Creates a real child target WebView tab for JavaScript window.open() / POST target="_blank"
      * handoffs via Chromium WebViewTransport (critical for RTPS Bihar / NIC govt portals).
      */
     private fun createWebViewForWindow(parentTabId: String): WebView {
@@ -254,10 +322,12 @@ class TabManager(
             state = _state.value,
             url = "about:blank",
             isIncognito = parent?.isIncognito ?: false,
-            isDesktopMode = parent?.isDesktopMode ?: false
+            isDesktopMode = parent?.isDesktopMode ?: false,
+            parentTabId = parentTabId,
+            groupName = parent?.groupName
         )
         _state.value = nextState
-        _activePageZoom.value = pageZooms[created.id] ?: 100
+        _activePageZoom.value = pageZooms[created.id] ?: defaultTextZoomProvider()
         hibernationManager.markTabTouched(created.id)
         val wv = getOrCreateWebView(created)
         hibernateIdleTabs(reason = "Enforced active WebView RAM cap")
@@ -266,7 +336,7 @@ class TabManager(
 
     fun selectTab(tabId: String) {
         _state.update { TabStateReducer.selectTab(it, tabId) }
-        _activePageZoom.value = pageZooms[tabId] ?: 100
+        _activePageZoom.value = pageZooms[tabId] ?: defaultTextZoomProvider()
         hibernationManager.markTabTouched(tabId)
         val restored = hibernationManager.consumeHibernatedSnapshot(tabId)
         val tab = _state.value.tabs.firstOrNull { it.id == tabId }
@@ -316,24 +386,39 @@ class TabManager(
     }
 
     fun closeTab(tabId: String) {
+        val closingTab = _state.value.tabs.firstOrNull { it.id == tabId }
         val (nextState, wipedLastIncognito, removed) = TabStateReducer.closeTab(_state.value, tabId)
         if (!removed) return
+        if (closingTab != null && !closingTab.isIncognito &&
+            (closingTab.url.startsWith("http://") || closingTab.url.startsWith("https://"))
+        ) {
+            _recentClosedTabs.update { list ->
+                (listOf(ClosedTabRecord(closingTab.title.ifBlank { UrlUtils.extractDisplayHost(closingTab.url) }, closingTab.url)) + list)
+                    .distinctBy { it.url }
+                    .take(12)
+            }
+        }
         destroyWebView(tabId)
         pageZooms.remove(tabId)
         hibernationManager.onTabClosed(tabId)
         _state.value = nextState
-        _activePageZoom.value = nextState.activeTab?.id?.let { pageZooms[it] } ?: 100
+        _activePageZoom.value = nextState.activeTab?.id?.let { pageZooms[it] } ?: defaultTextZoomProvider()
         if (wipedLastIncognito) {
             wipeIncognitoSessionData()
         }
     }
 
     fun closeAllTabs(incognitoOnly: Boolean) {
-        val idsToDestroy = if (incognitoOnly) {
-            _state.value.incognitoTabs.map { it.id }
-        } else {
-            _state.value.tabs.map { it.id }
+        val tabsToClose = if (incognitoOnly) _state.value.incognitoTabs else _state.value.tabs
+        if (!incognitoOnly) {
+            val records = tabsToClose
+                .filter { !it.isIncognito && (it.url.startsWith("http://") || it.url.startsWith("https://")) }
+                .map { ClosedTabRecord(it.title.ifBlank { UrlUtils.extractDisplayHost(it.url) }, it.url) }
+            if (records.isNotEmpty()) {
+                _recentClosedTabs.update { (records + it).distinctBy { r -> r.url }.take(12) }
+            }
         }
+        val idsToDestroy = tabsToClose.map { it.id }
         val (nextState, wipedIncognito) = TabStateReducer.closeAllTabs(_state.value, incognitoOnly)
         idsToDestroy.forEach {
             destroyWebView(it)
@@ -341,7 +426,7 @@ class TabManager(
             hibernationManager.onTabClosed(it)
         }
         _state.value = nextState
-        _activePageZoom.value = nextState.activeTab?.id?.let { pageZooms[it] } ?: 100
+        _activePageZoom.value = nextState.activeTab?.id?.let { pageZooms[it] } ?: defaultTextZoomProvider()
         if (wipedIncognito) {
             wipeIncognitoSessionData()
         }
@@ -393,13 +478,42 @@ class TabManager(
         }
     }
 
+    /**
+     * Native multi-page & child-tab Back navigation (works smoothly with Android system swipe-back!).
+     * 1. Walks WebView back-forward list (skipping synthetic about:blank entries from window.open).
+     * 2. If a child tab (opened from a parent page) has no more WebView back history, closes the
+     *    child tab and returns cleanly to its parent tab!
+     * 3. Otherwise returns from a webpage back to Speed Dial Home before ever allowing app exit.
+     */
     fun goBackInActiveTab(): Boolean {
         val active = _state.value.activeTab ?: return false
         val wv = webViews[active.id]
-        if (wv != null && !UrlUtils.isHomeUrl(active.url) && wv.canGoBack()) {
-            wv.goBack()
+
+        if (wv != null && !UrlUtils.isHomeUrl(active.url)) {
+            val backForward = runCatching { wv.copyBackForwardList() }.getOrNull()
+            if (backForward != null && backForward.currentIndex > 0) {
+                var targetIdx = backForward.currentIndex - 1
+                while (targetIdx >= 0 && backForward.getItemAtIndex(targetIdx)?.url == "about:blank") {
+                    targetIdx--
+                }
+                if (targetIdx >= 0) {
+                    val steps = targetIdx - backForward.currentIndex
+                    wv.goBackOrForward(steps)
+                    return true
+                }
+            } else if (wv.canGoBack()) {
+                wv.goBack()
+                return true
+            }
+        }
+
+        // If this tab was opened as a child of another still-open tab, close it and return to parent!
+        val parentId = active.parentTabId
+        if (!parentId.isNullOrBlank() && _state.value.tabs.any { it.id == parentId }) {
+            closeTab(active.id)
             return true
         }
+
         if (!UrlUtils.isHomeUrl(active.url)) {
             loadUrlInTab(active.id, BrandConfig.HOME_URI)
             return true
@@ -449,10 +563,30 @@ class TabManager(
         WebStorage.getInstance().deleteAllData()
     }
 
+    fun clearCookiesOnly() {
+        CookieManager.getInstance().removeAllCookies(null)
+        CookieManager.getInstance().flush()
+    }
+
+    fun clearCachesOnly() {
+        webViews.values.forEach { it.clearCache(true) }
+        WebStorage.getInstance().deleteAllData()
+    }
+
     fun getActiveWebView(): WebView? {
         val active = _state.value.activeTab ?: return null
         if (UrlUtils.isHomeUrl(active.url)) return null
         return getOrCreateWebView(active)
+    }
+
+    private fun recoverCrashedWebView(tabId: String) {
+        val tab = _state.value.tabs.firstOrNull { it.id == tabId } ?: return
+        val resumeUrl = tab.url
+        destroyWebViewInternal(tabId, notifyClosedListeners = false)
+        if (!UrlUtils.isHomeUrl(resumeUrl) && resumeUrl != "about:blank") {
+            val fresh = getOrCreateWebView(tab)
+            fresh.loadUrl(resumeUrl)
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -465,6 +599,7 @@ class TabManager(
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            setInitialScale(0)
 
             settings.apply {
                 javaScriptEnabled = true
@@ -474,11 +609,11 @@ class TabManager(
                 displayZoomControls = false
                 useWideViewPort = true
                 loadWithOverviewMode = true
+                layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
                 setSupportZoom(true)
-                textZoom = pageZooms[tab.id] ?: 100
+                textZoom = pageZooms[tab.id] ?: defaultTextZoomProvider()
                 mediaPlaybackRequiresUserGesture = false
                 setSupportMultipleWindows(true)
-                // Required for RTPS Bihar / NIC JS window.open(); NavWebChromeClient guards non-govt popups
                 javaScriptCanOpenWindowsAutomatically = true
 
                 // Security: allow manual file chooser uploads only; disable cross-file JS leaks
@@ -513,10 +648,47 @@ class TabManager(
             applyUserAgent(this, tab.isDesktopMode)
             applyForceDarkSetting(this, forceDarkProvider())
 
+            // Native Long-Press Link & Image Context Menu (Quetta style!)
+            setOnLongClickListener { view ->
+                val wv = view as? WebView ?: return@setOnLongClickListener false
+                val hit = wv.hitTestResult
+                val extra = hit.extra?.trim().orEmpty()
+                val isHttpLink = extra.startsWith("http://", ignoreCase = true) ||
+                    extra.startsWith("https://", ignoreCase = true)
+                when (hit.type) {
+                    WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
+                        if (isHttpLink) {
+                            _pendingContextMenu.value = LinkContextMenuRequest(
+                                tabId = tab.id,
+                                url = extra,
+                                isImage = false,
+                                linkLabel = UrlUtils.extractDisplayHost(extra)
+                            )
+                            true
+                        } else false
+                    }
+                    WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE,
+                    WebView.HitTestResult.IMAGE_TYPE -> {
+                        if (isHttpLink) {
+                            _pendingContextMenu.value = LinkContextMenuRequest(
+                                tabId = tab.id,
+                                url = extra,
+                                isImage = true,
+                                linkLabel = UrlUtils.extractDisplayHost(extra)
+                            )
+                            true
+                        } else false
+                    }
+                    else -> false
+                }
+            }
+
             val client = NavWebViewClient(
                 tabId = tab.id,
                 isIncognito = tab.isIncognito,
                 forceDarkProvider = forceDarkProvider,
+                alwaysUseHttpsProvider = alwaysUseHttpsProvider,
+                stopAppRedirectsProvider = stopAppRedirectsProvider,
                 onUrlUpdated = { id, newUrl, back, forward ->
                     updateTab(id) {
                         it.copy(
@@ -548,6 +720,9 @@ class TabManager(
                 onSslErrorChallenge = { err ->
                     _pendingSslError.value?.handler?.cancel()
                     _pendingSslError.value = err
+                },
+                onRenderCrashRecover = { crashedId ->
+                    recoverCrashedWebView(crashedId)
                 }
             )
             globalRequestInterceptors.forEach { client.addRequestInterceptor(it) }
@@ -569,6 +744,16 @@ class TabManager(
                 onHideCustomVideoView = onHideCustomVideoView,
                 onLaunchManualFileChooser = onLaunchManualFileChooser,
                 onPopupBlocked = onPopupBlocked,
+                onOpenUrlInChildTab = { targetUrl ->
+                    val parent = _state.value.tabs.firstOrNull { it.id == tab.id }
+                    createNewTab(
+                        url = targetUrl,
+                        isIncognito = parent?.isIncognito ?: false,
+                        isDesktopMode = parent?.isDesktopMode ?: false,
+                        parentTabId = tab.id,
+                        groupName = parent?.groupName
+                    )
+                },
                 onCreateNewTabForWindow = { createWebViewForWindow(tab.id) },
                 onCloseWindowCallback = { closingTabId -> closeTab(closingTabId) }
             )
@@ -634,7 +819,6 @@ class TabManager(
     }
 
     private fun wipeIncognitoSessionData() {
-        // Clear transient cache and session cookies when the last Incognito tab closes
         CookieManager.getInstance().removeSessionCookies(null)
         CookieManager.getInstance().flush()
         WebView(context).apply {
@@ -647,6 +831,7 @@ class TabManager(
     fun destroyAll() {
         _pendingSslError.value?.handler?.cancel()
         _pendingSslError.value = null
+        _pendingContextMenu.value = null
         val allIds = webViews.keys.toList()
         allIds.forEach { destroyWebView(it) }
     }

@@ -2,6 +2,7 @@ package com.navai.browser.mcp
 
 import android.content.Context
 import android.webkit.WebView
+import com.navai.browser.core.BrowserSettings
 import com.navai.browser.core.UrlUtils
 import com.navai.browser.engine.BrowserTab
 import com.navai.browser.engine.TabManager
@@ -13,26 +14,29 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.SecureRandom
 
 /**
- * Central orchestrator for Phase 2 AI + MCP Live Browser Automation and Free Copy-Paste AI Mode.
+ * Central orchestrator for NextGenEra-Style Permanent AI Connectors (MCP + OAuth 2.1 + Sarvam Custom REST)
+ * and Free Copy-Paste AI Mode.
  *
  * Security & Privacy Guarantees:
- * - Explicit single-tab consent (pauses if user switches away from authorized tab).
+ * - ZERO Firebase (0% Firebase quota forever).
  * - Blocks Incognito tabs and sensitive banking/payment/UIDAI-auth domains.
- * - Strict Zero-PII: field values are never persisted to Room, DataStore, or logs.
- * - 1-tap Red Emergency STOP cancels active tasks, revokes relay token, stops Keep-Alive Service,
- *   and removes all page highlights in <100ms.
+ * - Strict Zero-PII: field values are never persisted to Room, DataStore, SQLite, or logs.
+ * - 1-tap Red Emergency STOP & instant Connector Terminate.
  */
 class McpSessionManager(
     private val context: Context,
     private val scope: CoroutineScope,
     private val tabManager: TabManager,
+    private val settings: BrowserSettings,
     private val customBlockedDomainsProvider: () -> Set<String>
 ) {
     val domBridgeController = DomBridgeController(context)
@@ -55,11 +59,11 @@ class McpSessionManager(
                     pairingCode = pairingCode,
                     sessionToken = token,
                     mcpEndpointUrl = endpointUrl,
-                    liveActionMessage = "AI MCP Connected • Waiting for command",
+                    liveActionMessage = "AI Live Bridge Connected",
                     errorMessage = null
                 )
             }
-            val label = _uiState.value.authorizedTabHost.ifBlank { _uiState.value.authorizedTabTitle }
+            val label = _uiState.value.authorizedTabHost.ifBlank { "Live AI Bridge" }
             McpKeepAliveService.start(context, label)
         },
         onToolCall = { requestId, toolName, args ->
@@ -68,14 +72,21 @@ class McpSessionManager(
         onConnectionStateChanged = { connected, note ->
             _uiState.update { state ->
                 when {
-                    connected -> state.copy(
-                        connectionState = if (state.humanPause != null) {
-                            McpConnectionState.PAUSED_FOR_HUMAN
-                        } else {
-                            McpConnectionState.CONNECTED
-                        },
-                        errorMessage = null
-                    )
+                    connected -> {
+                        McpKeepAliveService.start(
+                            context,
+                            state.authorizedTabHost.ifBlank { "NavAI Live Bridge" }
+                        )
+                        state.copy(
+                            connectionState = if (state.humanPause != null) {
+                                McpConnectionState.PAUSED_FOR_HUMAN
+                            } else {
+                                McpConnectionState.CONNECTED
+                            },
+                            liveActionMessage = if (state.humanPause != null) state.liveActionMessage else "CONNECTION LIVE • Ready for AI",
+                            errorMessage = null
+                        )
+                    }
                     note == null -> state.copy(
                         connectionState = McpConnectionState.DISCONNECTED,
                         pairingCode = "",
@@ -102,37 +113,74 @@ class McpSessionManager(
         McpKeepAliveService.onEmergencyStopRequested = {
             emergencyStop()
         }
+        bootstrapDeviceAndConnectors()
+    }
+
+    private fun bootstrapDeviceAndConnectors() {
+        scope.launch {
+            val (deviceId, _) = settings.ensureDeviceIdentity()
+            val prefs = settings.preferencesFlow.first()
+            val bridgeUrl = prefs.effectiveMcpBridgeUrl
+            val savedConnectors = SavedAiConnector.decodeList(prefs.mcpConnectorsJson)
+                .map { McpProtocolHelper.hydrateConnectorUrls(bridgeUrl, it) }
+            val enabled = prefs.mcpBridgeEnabled
+
+            _uiState.update {
+                it.copy(
+                    deviceId = deviceId,
+                    relayBaseUrl = bridgeUrl,
+                    bridgeEnabled = enabled,
+                    connectors = savedConnectors,
+                    latestGeneratedConnector = savedConnectors.firstOrNull { c -> c.isActive }
+                )
+            }
+
+            if (enabled && savedConnectors.any { it.isActive }) {
+                connectPermanentBridge(bridgeUrl)
+            }
+        }
+    }
+
+    fun connectPermanentBridge(customBridgeUrl: String? = null) {
+        scope.launch {
+            val prefs = settings.preferencesFlow.first()
+            val bridgeUrl = (customBridgeUrl?.trim().takeUnless { it.isNullOrBlank() })
+                ?: prefs.effectiveMcpBridgeUrl
+            val (deviceId, deviceSecret) = settings.ensureDeviceIdentity()
+            val activeTab = tabManager.state.value.activeTab
+            val host = activeTab?.let { UrlUtils.extractDisplayHost(it.url) }.orEmpty()
+
+            settings.setMcpBridgeEnabled(true)
+            _uiState.update {
+                it.copy(
+                    bridgeEnabled = true,
+                    deviceId = deviceId,
+                    relayBaseUrl = bridgeUrl,
+                    connectionState = McpConnectionState.CONNECTING,
+                    authorizedTabId = activeTab?.id,
+                    authorizedTabTitle = activeTab?.title?.ifBlank { host }.orEmpty(),
+                    authorizedTabHost = host,
+                    liveActionMessage = "Connecting to Live AI Bridge...",
+                    errorMessage = null
+                )
+            }
+            relayClient.connectWithDevice(bridgeUrl, deviceId, deviceSecret)
+        }
     }
 
     fun connectLiveRelay(relayBaseUrl: String, deviceKey: String? = null) {
+        if (deviceKey.isNullOrBlank()) {
+            connectPermanentBridge(relayBaseUrl)
+            return
+        }
         val activeTab = tabManager.state.value.activeTab
-        if (activeTab == null) {
-            _uiState.update { it.copy(errorMessage = "No active tab available.") }
-            return
-        }
-
-        val guard = SensitiveDomainGuard.evaluateTabAccess(
-            url = activeTab.url,
-            isIncognito = activeTab.isIncognito,
-            customBlockedDomains = customBlockedDomainsProvider()
-        )
-        if (guard is DomainGuardResult.Blocked) {
-            _uiState.update {
-                it.copy(
-                    connectionState = McpConnectionState.BLOCKED,
-                    errorMessage = guard.reason
-                )
-            }
-            return
-        }
-
-        val host = UrlUtils.extractDisplayHost(activeTab.url)
+        val host = activeTab?.let { UrlUtils.extractDisplayHost(it.url) }.orEmpty()
         _uiState.update {
             it.copy(
                 connectionState = McpConnectionState.CONNECTING,
                 relayBaseUrl = relayBaseUrl.trim(),
-                authorizedTabId = activeTab.id,
-                authorizedTabTitle = activeTab.title.ifBlank { host },
+                authorizedTabId = activeTab?.id,
+                authorizedTabTitle = activeTab?.title?.ifBlank { host }.orEmpty(),
                 authorizedTabHost = host,
                 liveActionMessage = "Connecting Universal AI Bridge...",
                 errorMessage = null,
@@ -142,10 +190,231 @@ class McpSessionManager(
         relayClient.connect(relayBaseUrl, deviceKey)
     }
 
+    fun toggleBridgeEnabled(enabled: Boolean) {
+        scope.launch {
+            settings.setMcpBridgeEnabled(enabled)
+        }
+        _uiState.update { it.copy(bridgeEnabled = enabled) }
+        if (enabled) {
+            connectPermanentBridge()
+        } else {
+            emergencyStop()
+        }
+    }
+
     /**
-     * Called when the user switches tabs or navigates on the active tab.
-     * Enforces single-tab consent and live sensitive-domain protection.
+     * 1-Click NextGenEra Permanent Connector Generator.
+     * Registers connector on the Zero-Firebase Cloudflare SQLite Bridge and persists only zero-PII metadata.
      */
+    fun generatePermanentConnector(label: String, modelHint: String) {
+        val cleanLabel = label.trim().ifBlank { "Universal AI Connector" }
+        val cleanHint = modelHint.trim().ifBlank { "Universal AI" }
+
+        scope.launch {
+            _uiState.update { it.copy(isGeneratingConnector = true, errorMessage = null) }
+            val prefs = settings.preferencesFlow.first()
+            val bridgeUrl = prefs.effectiveMcpBridgeUrl
+            val (deviceId, deviceSecret) = settings.ensureDeviceIdentity()
+
+            val remoteResult = relayClient.createConnectorOnBridge(
+                bridgeBaseUrl = bridgeUrl,
+                deviceId = deviceId,
+                deviceSecret = deviceSecret,
+                label = cleanLabel,
+                modelHint = cleanHint
+            )
+
+            val connector = remoteResult.getOrElse { err ->
+                val localToken = "navai_live_${deviceId}_${randomHex(16)}"
+                val localCid = "navai_cid_${deviceId}_${randomHex(8)}"
+                val localCsec = "navai_csec_${randomHex(16)}"
+                val fallback = McpProtocolHelper.hydrateConnectorUrls(
+                    bridgeUrl,
+                    SavedAiConnector(
+                        id = "conn_${randomHex(6)}",
+                        label = cleanLabel,
+                        modelHint = cleanHint,
+                        bearerToken = localToken,
+                        tokenPrefix = "${localToken.take(18)}...${localToken.takeLast(4)}",
+                        oauthClientId = localCid,
+                        oauthClientSecret = localCsec,
+                        status = "ACTIVE",
+                        createdAt = System.currentTimeMillis()
+                    )
+                )
+                _uiState.update {
+                    it.copy(
+                        errorMessage = "Bridge server unreachable (${err.message ?: "offline"}). Deploy your free Cloudflare Bridge URL in Settings -> Advanced -> Custom AI Bridge URL, then tap Generate again."
+                    )
+                }
+                fallback
+            }
+
+            val updatedList = listOf(connector) + _uiState.value.connectors.filterNot { it.id == connector.id }
+            settings.saveMcpConnectorsJson(SavedAiConnector.encodeList(updatedList))
+            settings.setMcpBridgeEnabled(true)
+
+            _uiState.update {
+                it.copy(
+                    isGeneratingConnector = false,
+                    bridgeEnabled = true,
+                    relayBaseUrl = bridgeUrl,
+                    connectors = updatedList,
+                    latestGeneratedConnector = connector
+                )
+            }
+
+            if (remoteResult.isSuccess) {
+                connectPermanentBridge(bridgeUrl)
+            }
+        }
+    }
+
+    fun refreshConnectorsFromBridge() {
+        scope.launch {
+            val prefs = settings.preferencesFlow.first()
+            val bridgeUrl = prefs.effectiveMcpBridgeUrl
+            val (deviceId, deviceSecret) = settings.ensureDeviceIdentity()
+            _uiState.update { it.copy(relayBaseUrl = bridgeUrl, deviceId = deviceId) }
+
+            val res = relayClient.listConnectorsOnBridge(bridgeUrl, deviceId, deviceSecret)
+            res.onSuccess { snapshot ->
+                val localById = _uiState.value.connectors.associateBy { it.id }
+                val merged = snapshot.connectors.map { remote ->
+                    val existing = localById[remote.id]
+                    val withLocalSecrets = if (existing != null) {
+                        remote.copy(
+                            bearerToken = remote.bearerToken.ifBlank { existing.bearerToken },
+                            oauthClientId = remote.oauthClientId.ifBlank { existing.oauthClientId },
+                            oauthClientSecret = remote.oauthClientSecret.ifBlank { existing.oauthClientSecret }
+                        )
+                    } else {
+                        remote
+                    }
+                    McpProtocolHelper.hydrateConnectorUrls(bridgeUrl, withLocalSecrets)
+                }
+                settings.saveMcpConnectorsJson(SavedAiConnector.encodeList(merged))
+                _uiState.update {
+                    it.copy(
+                        connectors = merged,
+                        dailyQuotaUsed = snapshot.dailyQuotaUsed,
+                        dailyQuotaLimit = snapshot.dailyQuotaLimit
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Rotates Bearer Token immediately on the bridge (old Bearer & OAuth tokens return 401 instantly).
+     */
+    fun rotateConnectorToken(connectorId: String, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        scope.launch {
+            val prefs = settings.preferencesFlow.first()
+            val bridgeUrl = prefs.effectiveMcpBridgeUrl
+            val (deviceId, deviceSecret) = settings.ensureDeviceIdentity()
+            val res = relayClient.rotateConnectorOnBridge(bridgeUrl, deviceId, deviceSecret, connectorId)
+            res.onSuccess { rotated ->
+                val updated = _uiState.value.connectors.map { c ->
+                    if (c.id == connectorId) {
+                        McpProtocolHelper.hydrateConnectorUrls(
+                            bridgeUrl,
+                            c.copy(
+                                bearerToken = rotated.bearerToken,
+                                tokenPrefix = rotated.tokenPrefix,
+                                mcpUrlWithKey = rotated.mcpUrlWithKey
+                            )
+                        )
+                    } else {
+                        c
+                    }
+                }
+                settings.saveMcpConnectorsJson(SavedAiConnector.encodeList(updated))
+                _uiState.update { state ->
+                    state.copy(
+                        connectors = updated,
+                        latestGeneratedConnector = if (state.latestGeneratedConnector?.id == connectorId) {
+                            updated.firstOrNull { it.id == connectorId }
+                        } else {
+                            state.latestGeneratedConnector
+                        },
+                        errorMessage = null
+                    )
+                }
+                onResult(true, "Bearer Token rotated! Old tokens revoked immediately.")
+            }.onFailure { err ->
+                val msg = err.message ?: "Unable to rotate token (bridge offline)"
+                _uiState.update { it.copy(errorMessage = msg) }
+                onResult(false, msg)
+            }
+        }
+    }
+
+    fun renameConnector(connectorId: String, newLabel: String) {
+        val clean = newLabel.trim().take(60)
+        if (clean.isBlank()) return
+
+        val updated = _uiState.value.connectors.map { c ->
+            if (c.id == connectorId) c.copy(label = clean) else c
+        }
+        _uiState.update {
+            it.copy(
+                connectors = updated,
+                latestGeneratedConnector = if (it.latestGeneratedConnector?.id == connectorId) {
+                    it.latestGeneratedConnector.copy(label = clean)
+                } else {
+                    it.latestGeneratedConnector
+                }
+            )
+        }
+        scope.launch {
+            val prefs = settings.preferencesFlow.first()
+            val bridgeUrl = prefs.effectiveMcpBridgeUrl
+            val (deviceId, deviceSecret) = settings.ensureDeviceIdentity()
+            settings.saveMcpConnectorsJson(SavedAiConnector.encodeList(updated))
+            relayClient.renameConnectorOnBridge(bridgeUrl, deviceId, deviceSecret, connectorId, clean)
+        }
+    }
+
+    /**
+     * Instant Terminate: immediately revokes both Bearer Token and all OAuth tokens on bridge (401).
+     */
+    fun terminateConnector(connectorId: String) {
+        val updated = _uiState.value.connectors.map { c ->
+            if (c.id == connectorId) c.copy(status = "REVOKED") else c
+        }
+        _uiState.update { state ->
+            state.copy(
+                connectors = updated,
+                latestGeneratedConnector = if (state.latestGeneratedConnector?.id == connectorId) {
+                    updated.firstOrNull { it.isActive }
+                } else {
+                    state.latestGeneratedConnector
+                }
+            )
+        }
+
+        scope.launch {
+            val prefs = settings.preferencesFlow.first()
+            val bridgeUrl = prefs.effectiveMcpBridgeUrl
+            val (deviceId, deviceSecret) = settings.ensureDeviceIdentity()
+            settings.saveMcpConnectorsJson(SavedAiConnector.encodeList(updated))
+            relayClient.terminateConnectorOnBridge(bridgeUrl, deviceId, deviceSecret, connectorId)
+        }
+
+        if (updated.none { it.isActive }) {
+            emergencyStop()
+        }
+    }
+
+    fun deleteRevokedConnectorFromList(connectorId: String) {
+        val updated = _uiState.value.connectors.filterNot { it.id == connectorId }
+        _uiState.update { it.copy(connectors = updated) }
+        scope.launch {
+            settings.saveMcpConnectorsJson(SavedAiConnector.encodeList(updated))
+        }
+    }
+
     fun onActiveTabObserved(tab: BrowserTab?) {
         val state = _uiState.value
         if (!state.isSessionActive || tab == null) return
@@ -155,35 +424,31 @@ class McpSessionManager(
             isIncognito = tab.isIncognito,
             customBlockedDomains = customBlockedDomainsProvider()
         )
-        if (guard is DomainGuardResult.Blocked && tab.id == state.authorizedTabId) {
-            emergencyStop(blockedReason = guard.reason)
+        if (guard is DomainGuardResult.Blocked) {
+            if (state.connectionState == McpConnectionState.CONNECTED || state.isZeroMcpRunning) {
+                _uiState.update {
+                    it.copy(
+                        liveActionMessage = "Safety Shield Active: ${guard.reason}",
+                        authorizedTabTitle = tab.title,
+                        authorizedTabHost = UrlUtils.extractDisplayHost(tab.url)
+                    )
+                }
+            }
             return
         }
 
-        val authId = state.authorizedTabId
-        if (authId != null && tab.id != authId && state.humanPause == null &&
-            state.connectionState == McpConnectionState.CONNECTED
-        ) {
-            _uiState.update {
-                it.copy(
-                    connectionState = McpConnectionState.PAUSED_FOR_HUMAN,
-                    humanPause = HumanPauseRequest(
-                        reason = SafetyPauseReason.TAB_SWITCHED,
-                        message = SafetyPauseReason.TAB_SWITCHED.defaultHindiEnglishPrompt
-                    ),
-                    liveActionMessage = "Paused: Tab switched"
-                )
-            }
+        _uiState.update {
+            it.copy(
+                authorizedTabId = tab.id,
+                authorizedTabTitle = tab.title.ifBlank { UrlUtils.extractDisplayHost(tab.url) },
+                authorizedTabHost = UrlUtils.extractDisplayHost(tab.url)
+            )
         }
     }
 
-    /**
-     * User clicked "मैंने कर दिया — Resume AI" on the Human-in-the-Loop banner.
-     */
     fun resumeAfterHumanStep() {
         val activeTab = tabManager.state.value.activeTab
-        val currentPause = _uiState.value.humanPause
-        if (currentPause?.reason == SafetyPauseReason.TAB_SWITCHED && activeTab != null) {
+        if (activeTab != null) {
             val guard = SensitiveDomainGuard.evaluateTabAccess(
                 url = activeTab.url,
                 isIncognito = activeTab.isIncognito,
@@ -204,7 +469,7 @@ class McpSessionManager(
 
         _uiState.update {
             it.copy(
-                connectionState = if (it.sessionToken.isNotBlank()) {
+                connectionState = if (it.bridgeEnabled) {
                     McpConnectionState.CONNECTED
                 } else {
                     it.connectionState
@@ -221,7 +486,7 @@ class McpSessionManager(
     }
 
     /**
-     * 1-Tap Red Emergency STOP (<100ms cancellation, token revoke, highlight wipe, service stop).
+     * 1-Tap Red Emergency STOP (<100ms cancellation, highlight wipe, service stop, socket close).
      */
     fun emergencyStop(blockedReason: String? = null) {
         humanPauseDeferred?.complete(false)
@@ -250,7 +515,6 @@ class McpSessionManager(
                 pairingCode = "",
                 sessionToken = "",
                 mcpEndpointUrl = "",
-                authorizedTabId = null,
                 liveActionMessage = "",
                 humanPause = null,
                 errorMessage = blockedReason,
@@ -260,10 +524,6 @@ class McpSessionManager(
         }
     }
 
-    /**
-     * Dual Mode (Free Copy-Paste AI Mode — Step 1):
-     * Extracts clean form snapshot JSON from the active tab and builds a ready-to-paste prompt.
-     */
     suspend fun buildZeroMcpPromptForActiveTab(): Result<String> {
         val activeTab = tabManager.state.value.activeTab
             ?: return Result.failure(IllegalStateException("No active tab open."))
@@ -284,7 +544,7 @@ class McpSessionManager(
         val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
             ?: return Result.failure(IllegalStateException("Web page is not ready yet."))
 
-        val snapshot = domBridgeController.getFormSnapshot(webView)
+        val snapshot = domBridgeController.getScreenState(webView)
         if (!snapshot.optBoolean("ok", false)) {
             return Result.failure(IllegalStateException(snapshot.optString("error", "Could not read form fields.")))
         }
@@ -295,15 +555,11 @@ class McpSessionManager(
             snapshotJson = snapshot.toString(2)
         )
         _uiState.update {
-            it.copy(zeroMcpStatus = "Prompt copied! Paste into Claude, ChatGPT, Gemini or Sarvam.")
+            it.copy(zeroMcpStatus = "Prompt copied! Paste into Sarvam, ChatGPT, Claude, or Gemini.")
         }
         return Result.success(prompt)
     }
 
-    /**
-     * Dual Mode (Free Copy-Paste AI Mode — Step 2):
-     * Parses AI JSON actions and executes them live on the active tab with full Safety Shield.
-     */
     fun runZeroMcpActionPlan(rawAiText: String) {
         val activeTab = tabManager.state.value.activeTab
         if (activeTab == null || UrlUtils.isHomeUrl(activeTab.url)) {
@@ -357,7 +613,7 @@ class McpSessionManager(
                         val arr = JSONArray().put(
                             JSONObject().put("navaiId", action.id).put("value", action.value)
                         )
-                        val res = domBridgeController.fillFields(webView, arr)
+                        val res = domBridgeController.fillPageBatch(webView, arr)
                         if (res.optBoolean("requiresHumanPause", false) || res.optBoolean("pausedForHuman", false)) {
                             val pauseObj = res.optJSONObject("pause")
                             val reason = SafetyPauseReason.fromRaw(pauseObj?.optString("reason") ?: res.optString("pauseReason"))
@@ -369,9 +625,7 @@ class McpSessionManager(
                     }
 
                     is ZeroMcpAction.Select -> {
-                        _uiState.update {
-                            it.copy(liveActionMessage = "AI चुन रहा है: ${action.option}")
-                        }
+                        _uiState.update { it.copy(liveActionMessage = "AI चुन रहा है: ${action.option}") }
                         domBridgeController.selectDropdown(
                             webView = webView,
                             id = action.id,
@@ -432,47 +686,51 @@ class McpSessionManager(
             val ok = responsePayload.optBoolean("ok", true)
             val envelope = McpProtocolHelper.buildToolResultEnvelope(requestId, ok, responsePayload)
             relayClient.sendToolResult(envelope)
+            _uiState.update { it.copy(dailyQuotaUsed = it.dailyQuotaUsed + 1) }
         }
     }
 
-    private suspend fun executeMcpTool(toolName: String, args: JSONObject): JSONObject {
-        if (!McpProtocolHelper.isKnownTool(toolName)) {
-            return JSONObject().put("ok", false).put("error", "Unknown MCP tool: $toolName")
-        }
+    private suspend fun executeMcpTool(rawToolName: String, args: JSONObject): JSONObject {
+        val toolName = McpToolNames.resolve(rawToolName)
+            ?: return JSONObject().put("ok", false).put("error", "Unknown MCP tool: $rawToolName")
 
         val activeTab = tabManager.state.value.activeTab
             ?: return JSONObject().put("ok", false).put("error", "No active tab")
 
-        // Enforce single-tab consent
-        val authorizedId = _uiState.value.authorizedTabId
-        if (authorizedId != null && activeTab.id != authorizedId) {
-            return JSONObject()
-                .put("ok", false)
-                .put("pausedForHuman", true)
-                .put("error", "User switched away from the authorized tab. Automation paused for safety.")
-        }
-
-        // Enforce domain + incognito safety shield
         val currentGuard = SensitiveDomainGuard.evaluateTabAccess(
             url = activeTab.url,
             isIncognito = activeTab.isIncognito,
             customBlockedDomains = customBlockedDomainsProvider()
         )
-        if (currentGuard is DomainGuardResult.Blocked) {
-            emergencyStop(blockedReason = currentGuard.reason)
+        if (currentGuard is DomainGuardResult.Blocked &&
+            toolName != McpToolNames.NAVIGATE_CONTROLS &&
+            toolName != McpToolNames.OPEN_URL
+        ) {
             return JSONObject().put("ok", false).put("error", currentGuard.reason)
         }
 
         return when (toolName) {
-            McpToolNames.GET_ACTIVE_TAB -> {
-                JSONObject()
-                    .put("ok", true)
-                    .put("tabId", activeTab.id)
-                    .put("title", activeTab.title)
-                    .put("url", activeTab.url)
-                    .put("host", UrlUtils.extractDisplayHost(activeTab.url))
-                    .put("isLoading", activeTab.isLoading)
-                    .put("isDesktopMode", activeTab.isDesktopMode)
+            McpToolNames.GET_SCREEN_STATE -> {
+                if (UrlUtils.isHomeUrl(activeTab.url)) {
+                    JSONObject()
+                        .put("ok", true)
+                        .put("tabId", activeTab.id)
+                        .put("title", activeTab.title)
+                        .put("url", activeTab.url)
+                        .put("isHomePage", true)
+                        .put("message", "Active tab is on NavAI Start Page. Call browser_open_url to open a website.")
+                } else {
+                    val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
+                        ?: return JSONObject().put("ok", false).put("error", "WebView not ready")
+                    _uiState.update { it.copy(liveActionMessage = "AI स्क्रीन पढ़ रहा है (Reading page)...") }
+                    val includeButtons = args.optBoolean("includeButtons", true)
+                    val maxTextChars = args.optInt("maxTextChars", 1600)
+                    domBridgeController.getScreenState(webView, includeButtons, maxTextChars).apply {
+                        put("tabId", activeTab.id)
+                        put("isLoading", activeTab.isLoading)
+                        put("isDesktopMode", activeTab.isDesktopMode)
+                    }
+                }
             }
 
             McpToolNames.OPEN_URL -> {
@@ -494,30 +752,31 @@ class McpSessionManager(
                     return JSONObject().put("ok", false).put("error", targetGuard.reason)
                 }
 
+                val waitBudget = args.optLong("waitTimeoutMs", 8000L).coerceIn(1500L, 15_000L)
                 _uiState.update { it.copy(liveActionMessage = "AI खोल रहा है: ${UrlUtils.extractDisplayHost(normalized)}") }
                 withContext(Dispatchers.Main) {
                     tabManager.loadUrlInTab(activeTab.id, normalized)
                 }
-                delay(800L)
+                delay(700L)
+                val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
+                val screenState = if (webView != null) {
+                    domBridgeController.waitForPageLoad(webView, waitBudget)
+                } else {
+                    JSONObject().put("ok", true)
+                }
                 JSONObject()
                     .put("ok", true)
                     .put("navigatedTo", normalized)
                     .put("host", UrlUtils.extractDisplayHost(normalized))
+                    .put("screenState", screenState)
             }
 
-            McpToolNames.GET_FORM_SNAPSHOT -> {
-                val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
-                    ?: return JSONObject().put("ok", false).put("error", "Active tab is on Speed Dial Home; open a webpage first.")
-                _uiState.update { it.copy(liveActionMessage = "AI फॉर्म स्कैन कर रहा है (Reading fields)...") }
-                domBridgeController.getFormSnapshot(webView)
-            }
-
-            McpToolNames.FILL_FIELDS -> {
+            McpToolNames.FILL_PAGE_BATCH -> {
                 val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
                     ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
                 val fields = args.optJSONArray("fields") ?: args.optJSONArray("entries") ?: JSONArray()
                 _uiState.update { it.copy(liveActionMessage = "AI फॉर्म भर रहा है (${fields.length()} fields)...") }
-                val res = domBridgeController.fillFields(webView, fields)
+                val res = domBridgeController.fillPageBatch(webView, fields)
                 if (res.optBoolean("requiresHumanPause", false) || res.optBoolean("pausedForHuman", false)) {
                     val pauseObj = res.optJSONObject("pause")
                     val reason = SafetyPauseReason.fromRaw(pauseObj?.optString("reason") ?: res.optString("pauseReason"))
@@ -534,7 +793,7 @@ class McpSessionManager(
                     ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
                 val id = args.optString("navaiId", args.optString("id", ""))
                 val opt = args.optString("valueOrLabel", args.optString("optionTextOrValue", ""))
-                val waitMs = args.optLong("waitMs", args.optLong("waitForCascadeMs", 4000L))
+                val waitMs = args.optLong("waitMs", args.optLong("waitForCascadeMs", 4500L))
                 _uiState.update { it.copy(liveActionMessage = "AI चुन रहा है: $opt") }
                 domBridgeController.selectDropdown(webView, id, opt, waitMs)
             }
@@ -543,6 +802,9 @@ class McpSessionManager(
                 val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
                     ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
                 val id = args.optString("navaiId", args.optString("id", ""))
+                val waitNavMs = args.optLong("waitForNavigationMs", 6000L).coerceIn(500L, 10_000L)
+                val beforeUrl = activeTab.url
+
                 _uiState.update { it.copy(liveActionMessage = "AI बटन दबा रहा है...") }
                 val res = domBridgeController.clickElement(webView, id)
                 if (res.optBoolean("requiresHumanPause", false) || res.optBoolean("pausedForHuman", false)) {
@@ -551,20 +813,132 @@ class McpSessionManager(
                     val msg = pauseObj?.optString("message").orEmpty().ifBlank { reason.defaultHindiEnglishPrompt }
                     val resumed = awaitHumanStep(webView, reason, msg, id)
                     res.put("resumedByUser", resumed)
+                    return res
+                }
+
+                if (res.optBoolean("clicked", false)) {
+                    delay(650L)
+                    val currentWebView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
+                    if (currentWebView != null) {
+                        val afterUrl = tabManager.state.value.activeTab?.url.orEmpty()
+                        val screen = if (afterUrl != beforeUrl || tabManager.state.value.activeTab?.isLoading == true) {
+                            domBridgeController.waitForPageLoad(currentWebView, waitNavMs)
+                        } else {
+                            domBridgeController.getScreenState(currentWebView)
+                        }
+                        res.put("screenState", screen)
+                    }
                 }
                 res
+            }
+
+            McpToolNames.EXECUTE_PAGE_WORKFLOW -> {
+                val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
+                    ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
+                val fillArr = args.optJSONArray("fill")
+                val ddArr = args.optJSONArray("dropdowns")
+                val clickNextId = args.optString("clickNextId", "").ifBlank { null }
+
+                _uiState.update { it.copy(liveActionMessage = "AI मल्टी-स्टेप पेज भर रहा है (Batch Workflow)...") }
+                val wfRes = domBridgeController.executePageWorkflow(webView, fillArr, ddArr, clickNextId)
+                if (wfRes.optBoolean("requiresHumanPause", false)) {
+                    val pauseObj = wfRes.optJSONObject("pause")
+                    val reason = SafetyPauseReason.fromRaw(pauseObj?.optString("reason"))
+                    val msg = pauseObj?.optString("message").orEmpty().ifBlank { reason.defaultHindiEnglishPrompt }
+                    val targetId = pauseObj?.optString("targetNavaiId")?.ifBlank { null }
+                    val resumed = awaitHumanStep(webView, reason, msg, targetId)
+                    wfRes.put("resumedByUser", resumed)
+                }
+
+                if (clickNextId != null && !wfRes.optBoolean("requiresHumanPause", false)) {
+                    delay(700L)
+                    val freshWv = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
+                    if (freshWv != null) {
+                        wfRes.put("nextScreenState", domBridgeController.waitForPageLoad(freshWv, 8000L))
+                    }
+                }
+                wfRes
             }
 
             McpToolNames.SCROLL_AND_READ -> {
                 val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
                     ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
                 val dir = args.optString("direction", "down")
+                val navaiId = args.optString("navaiId", "").ifBlank { null }
                 val amount = args.optInt("amountPx", 520)
                 _uiState.update { it.copy(liveActionMessage = "AI पेज पढ़ रहा है (Scrolling)...") }
-                domBridgeController.scrollAndRead(webView, dir, amount)
+                domBridgeController.scrollAndRead(webView, dir, navaiId, amount)
             }
 
-            McpToolNames.WAIT_FOR_HUMAN_STEP -> {
+            McpToolNames.NAVIGATE_CONTROLS -> {
+                val action = args.optString("action", "").trim().lowercase()
+                when (action) {
+                    "back" -> {
+                        val moved = withContext(Dispatchers.Main) { tabManager.goBackInActiveTab() }
+                        JSONObject().put("ok", true).put("action", "back").put("navigated", moved)
+                    }
+                    "forward" -> {
+                        withContext(Dispatchers.Main) { tabManager.goForwardInActiveTab() }
+                        JSONObject().put("ok", true).put("action", "forward")
+                    }
+                    "reload" -> {
+                        withContext(Dispatchers.Main) { tabManager.reloadOrStopActiveTab() }
+                        delay(700L)
+                        val wv = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
+                        val screen = wv?.let { domBridgeController.waitForPageLoad(it, 8000L) }
+                        JSONObject().put("ok", true).put("action", "reload").apply {
+                            if (screen != null) put("screenState", screen)
+                        }
+                    }
+                    "list_tabs" -> {
+                        val nonIncognito = tabManager.state.value.tabs.filterNot { it.isIncognito }
+                        val arr = JSONArray()
+                        for (t in nonIncognito) {
+                            arr.put(
+                                JSONObject()
+                                    .put("tabId", t.id)
+                                    .put("title", t.title)
+                                    .put("url", t.url)
+                                    .put("active", t.id == activeTab.id)
+                            )
+                        }
+                        JSONObject().put("ok", true).put("tabs", arr)
+                    }
+                    "switch_tab" -> {
+                        val targetId = args.optString("tabId", "").trim()
+                        val target = tabManager.state.value.tabs.firstOrNull { it.id == targetId && !it.isIncognito }
+                            ?: return JSONObject().put("ok", false).put("error", "Non-incognito tab not found: $targetId")
+                        withContext(Dispatchers.Main) { tabManager.selectTab(target.id) }
+                        JSONObject().put("ok", true).put("switchedTo", target.id).put("title", target.title)
+                    }
+                    "new_tab" -> {
+                        val rawUrl = args.optString("url", "").trim()
+                        val safeUrl = if (rawUrl.isNotBlank()) {
+                            val normalized = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else "https://$rawUrl"
+                            val guard = SensitiveDomainGuard.evaluateTabAccess(normalized, false, customBlockedDomainsProvider())
+                            if (guard is DomainGuardResult.Blocked) {
+                                return JSONObject().put("ok", false).put("error", guard.reason)
+                            }
+                            normalized
+                        } else {
+                            UrlUtils.HOME_URL
+                        }
+                        val created = withContext(Dispatchers.Main) { tabManager.createNewTab(url = safeUrl, isIncognito = false) }
+                        JSONObject().put("ok", true).put("tabId", created.id).put("url", created.url)
+                    }
+                    else -> JSONObject().put("ok", false).put("error", "Unsupported navigate action: $action")
+                }
+            }
+
+            McpToolNames.WAIT_FOR_PAGE_LOAD -> {
+                val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
+                    ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
+                val timeoutMs = args.optLong("timeoutMs", 10_000L)
+                _uiState.update { it.copy(liveActionMessage = "AI पेज लोड होने का इंतज़ार कर रहा है...") }
+                domBridgeController.waitForPageLoad(webView, timeoutMs)
+            }
+
+            McpToolNames.REQUEST_HUMAN_PERMISSION -> {
                 val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
                 val reason = SafetyPauseReason.fromRaw(args.optString("reason", "USER_REVIEW"))
                 val message = args.optString("message", "").ifBlank { reason.defaultHindiEnglishPrompt }
@@ -599,6 +973,12 @@ class McpSessionManager(
             )
         }
         return deferred.await()
+    }
+
+    private fun randomHex(byteCount: Int): String {
+        val bytes = ByteArray(byteCount)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
     }
 
     fun destroy() {

@@ -4,8 +4,11 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -24,18 +27,14 @@ data class PendingSslError(
 )
 
 /**
- * Extensible Phase 3 hook for AdBlock and Media/Video Sniffer request interception.
+ * Extensible hook for AdBlock request interception.
  */
 interface NetworkRequestInterceptor {
-    /**
-     * Return a non-null WebResourceResponse (e.g., empty 204 response) to block a request,
-     * or return null to allow normal Chromium loading.
-     */
     fun shouldIntercept(tabId: String, view: WebView, request: WebResourceRequest): WebResourceResponse?
 }
 
 /**
- * Extensible Phase 2 & Phase 3 hook for JS DOM Bridge injection and Userscripts.
+ * Extensible hook for JS DOM Bridge injection and lifecycle observers.
  */
 interface PageLifecycleObserver {
     fun onPageStarted(tabId: String, view: WebView, url: String) {}
@@ -46,11 +45,14 @@ class NavWebViewClient(
     private val tabId: String,
     private val isIncognito: Boolean,
     private val forceDarkProvider: () -> Boolean,
+    private val alwaysUseHttpsProvider: () -> Boolean = { false },
+    private val stopAppRedirectsProvider: () -> Boolean = { false },
     private val onUrlUpdated: (tabId: String, url: String, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     private val onLoadingChanged: (tabId: String, isLoading: Boolean) -> Unit,
     private val onSslStatusChanged: (tabId: String, hasSslError: Boolean) -> Unit,
     private val onPageCommittedForHistory: (tabId: String, title: String, url: String) -> Unit,
-    private val onSslErrorChallenge: ((PendingSslError) -> Unit)? = null
+    private val onSslErrorChallenge: ((PendingSslError) -> Unit)? = null,
+    private val onRenderCrashRecover: ((tabId: String) -> Unit)? = null
 ) : WebViewClient() {
 
     private val requestInterceptors = CopyOnWriteArrayList<NetworkRequestInterceptor>()
@@ -87,29 +89,83 @@ class NavWebViewClient(
         val uri = request.url ?: return false
         val scheme = uri.scheme?.lowercase() ?: return false
 
-        // Keep standard web and offline file URLs inside our Chromium WebView
-        if (scheme == "http" || scheme == "https" || scheme == "file" || scheme == "about" || scheme == "blob") {
+        // Optional HTTPS-only upgrade for public web hosts (skips localhost / local IP)
+        if (scheme == "http" && request.isForMainFrame && alwaysUseHttpsProvider()) {
+            val host = uri.host?.lowercase().orEmpty()
+            val isLocal = host == "localhost" || host == "127.0.0.1" || host.startsWith("192.168.") || host.startsWith("10.")
+            if (!isLocal && host.isNotBlank()) {
+                val upgraded = uri.buildUpon().scheme("https").build().toString()
+                view.loadUrl(upgraded)
+                return true
+            }
+        }
+
+        // Keep ALL standard web, offline, blob, data, and javascript URLs inside Chromium WebView
+        if (scheme == "http" || scheme == "https" || scheme == "file" ||
+            scheme == "about" || scheme == "blob" || scheme == "data" || scheme == "javascript"
+        ) {
             return false
         }
 
-        // Safely hand off external schemes (tel:, mailto:, upi:, intent:) to Android
-        return try {
-            val intent = if (scheme == "intent") {
-                Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
-            } else {
-                Intent(Intent.ACTION_VIEW, uri)
+        // Handle intent:// links safely: try fallback URL if app isn't installed or app redirects are blocked
+        if (scheme == "intent") {
+            return try {
+                val intent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                val fallbackUrl = intent.getStringExtra("browser_fallback_url")
+                if (stopAppRedirectsProvider()) {
+                    if (!fallbackUrl.isNullOrBlank() &&
+                        (fallbackUrl.startsWith("http://") || fallbackUrl.startsWith("https://"))
+                    ) {
+                        view.loadUrl(fallbackUrl)
+                    }
+                    return true
+                }
+                val canResolve = intent.resolveActivity(view.context.packageManager) != null
+                if (canResolve) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    view.context.startActivity(intent)
+                } else if (!fallbackUrl.isNullOrBlank() &&
+                    (fallbackUrl.startsWith("http://") || fallbackUrl.startsWith("https://"))
+                ) {
+                    view.loadUrl(fallbackUrl)
+                }
+                true
+            } catch (_: Exception) {
+                true
             }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            view.context.startActivity(intent)
+        }
+
+        // Respect "Stop apps from opening" for non-essential third-party deep links (still allow tel/mailto/upi)
+        val essentialExternal = scheme == "tel" || scheme == "mailto" || scheme == "sms" || scheme == "upi"
+        if (stopAppRedirectsProvider() && !essentialExternal) {
+            return true
+        }
+
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (intent.resolveActivity(view.context.packageManager) != null) {
+                view.context.startActivity(intent)
+            }
             true
         } catch (_: Exception) {
             true
         }
     }
 
+    override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+        super.doUpdateVisitedHistory(view, url, isReload)
+        val safeUrl = url ?: return
+        if (safeUrl == "about:blank") return
+        // Critical for Single-Page Apps (React/Angular/NIC portals using pushState) so back state stays exact!
+        onUrlUpdated(tabId, safeUrl, view.canGoBack(), view.canGoForward())
+    }
+
     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
         super.onPageStarted(view, url, favicon)
         val safeUrl = url ?: return
+        if (safeUrl == "about:blank") return
         onSslStatusChanged(tabId, false)
         onLoadingChanged(tabId, true)
         onUrlUpdated(tabId, safeUrl, view.canGoBack(), view.canGoForward())
@@ -120,11 +176,19 @@ class NavWebViewClient(
         super.onPageFinished(view, url)
         val safeUrl = url ?: return
         onLoadingChanged(tabId, false)
+        if (safeUrl == "about:blank") return
         onUrlUpdated(tabId, safeUrl, view.canGoBack(), view.canGoForward())
 
         // Persist session cookies immediately for NIC/RTPS redirects in non-incognito tabs
         if (!isIncognito) {
             runCatching { CookieManager.getInstance().flush() }
+        }
+
+        // Improve mobile readability of oversized Bootstrap/NIC modal popups (e.g. RTPS ServicePlus popup)
+        // so the close (X) button is never pushed off-screen on narrow phones.
+        val host = runCatching { Uri.parse(safeUrl).host?.lowercase() }.getOrNull().orEmpty()
+        if (host.endsWith(".gov.in") || host.endsWith(".nic.in")) {
+            injectGovtModalViewportSafety(view)
         }
 
         // Apply CSS dark-mode fallback if Force Dark is enabled
@@ -143,8 +207,59 @@ class NavWebViewClient(
         lifecycleObservers.forEach { it.onPageFinished(tabId, view, safeUrl) }
     }
 
+    override fun onReceivedError(
+        view: WebView,
+        request: WebResourceRequest,
+        error: WebResourceError
+    ) {
+        super.onReceivedError(view, request, error)
+        if (!request.isForMainFrame) return
+        val failedUrl = request.url?.toString().orEmpty()
+        if (failedUrl.isBlank() || failedUrl == "about:blank") return
+        val errorDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            error.description?.toString() ?: "Unable to connect"
+        } else {
+            "Unable to connect"
+        }
+        onLoadingChanged(tabId, false)
+        // Render a clean Cyan-Blue offline/retry screen instead of leaving a dead white page
+        val safeUrlHtml = failedUrl
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+        val safeDescHtml = errorDesc
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        val retryHtml = """
+            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>
+              body{font-family:system-ui,-apple-system,sans-serif;background:#071A26;color:#E6F7FF;margin:0;padding:32px 20px;display:flex;align-items:center;justify-content:center;min-height:85vh;}
+              .card{max-width:420px;width:100%;background:#0D2737;border:1px solid rgba(0,212,255,.35);border-radius:18px;padding:24px;text-align:center;}
+              h2{margin:0 0 8px;color:#38BDF8;font-size:20px;}
+              p{margin:8px 0;color:#B8DCEB;font-size:14px;line-height:1.5;word-break:break-word;}
+              .btn{display:inline-block;margin-top:16px;padding:12px 24px;background:#0284C7;color:#fff;border:none;border-radius:12px;font-size:15px;font-weight:600;text-decoration:none;}
+            </style></head><body><div class="card">
+              <h2>Page couldn't load</h2>
+              <p>$safeDescHtml</p>
+              <p style="font-size:12px;opacity:.75;">$safeUrlHtml</p>
+              <a class="btn" href="$safeUrlHtml">Try Again</a>
+            </div></body></html>
+        """.trimIndent()
+        view.loadDataWithBaseURL(failedUrl, retryHtml, "text/html", "UTF-8", failedUrl)
+    }
+
+    override fun onRenderProcessGone(
+        view: WebView,
+        detail: RenderProcessGoneDetail?
+    ): Boolean {
+        // Prevent Android from crashing or freezing on a permanent white screen if renderer OOMs
+        onRenderCrashRecover?.invoke(tabId)
+        return true
+    }
+
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-        // Strict security default: show explicit user confirmation dialog if wired, otherwise cancel
         onSslStatusChanged(tabId, true)
         val host = runCatching { Uri.parse(error.url).host }.getOrNull()
             ?: error.url?.takeIf { it.isNotBlank() }
@@ -162,6 +277,19 @@ class NavWebViewClient(
         } else {
             handler.cancel()
         }
+    }
+
+    private fun injectGovtModalViewportSafety(view: WebView) {
+        val js = """
+            (function() {
+              if (document.getElementById('navai-govt-modal-fit')) return;
+              var style = document.createElement('style');
+              style.id = 'navai-govt-modal-fit';
+              style.textContent = '.modal-dialog, .modal-content, .popup, [role="dialog"] { max-width: 96vw !important; box-sizing: border-box !important; } .modal-body img, .modal-content img { max-width: 100% !important; height: auto !important; } .modal .close, .modal-header .close, .btn-close { position: relative !important; z-index: 9999 !important; opacity: 1 !important; }';
+              (document.head || document.documentElement).appendChild(style);
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
     }
 
     private fun injectForceDarkFallback(view: WebView) {

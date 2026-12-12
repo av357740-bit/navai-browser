@@ -1,6 +1,6 @@
 package com.navai.browser.ui
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,20 +20,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Cookie
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.SmartDisplay
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,7 +47,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -68,11 +76,26 @@ import com.navai.browser.core.BrowserPreferences
 import com.navai.browser.core.SearchEngine
 import com.navai.browser.ui.theme.NavBarDark
 import com.navai.browser.ui.theme.NavBarLight
+import kotlin.math.roundToInt
+
+private enum class SettingsSubScreen(val title: String) {
+    ROOT("Settings"),
+    SEARCH_ENGINE("Search Engine"),
+    APPEARANCE("Appearance"),
+    DOWNLOADS("Download Settings"),
+    ACCESSIBILITY("Accessibility & Performance"),
+    PRIVACY_GUARD("Privacy Guard"),
+    LOCK_ACCESS("Lock Access"),
+    MANAGE_DATA("Manage Data"),
+    DELETE_SPECIFIC_DATA("Delete Specific Data"),
+    ADVANCED("Advanced"),
+    UPDATES("App Updates"),
+    ABOUT("About ${BrandConfig.APP_NAME}")
+}
 
 /**
- * Clean Quetta-inspired grouped rounded-card Settings screen styled in NavAI Cyan-Sky-Blue.
- * Excludes Sync Account and Extensions per user preference; preserves all privacy, media,
- * Sarkari form, RAM hibernation, and Free GitHub OTA settings in expandable clean cards.
+ * Full Quetta-style Settings with dedicated deep sub-screens styled in NavAI Cyan-Sky-Blue.
+ * Strictly excludes Video Options, Extensions, Password Manager, Sync Account, and Playlist.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,18 +108,27 @@ fun SettingsScreen(
     onPullToRefreshChange: (Boolean) -> Unit,
     onDefaultDesktopChange: (Boolean) -> Unit,
     onSaveHistoryChange: (Boolean) -> Unit,
+    onAlwaysUseHttpsChange: (Boolean) -> Unit = {},
+    onStopAppRedirectsChange: (Boolean) -> Unit = {},
+    onWebTextZoomChange: (Int) -> Unit = {},
+    onDefaultTabViewGridChange: (Boolean) -> Unit = {},
     onAdBlockChange: (Boolean) -> Unit = {},
-    onBackgroundAudioChange: (Boolean) -> Unit = {},
     onPrivacyLockChange: (Boolean) -> Unit = {},
     onBlockScreenshotsChange: (Boolean) -> Unit = {},
     onAutoClearOnExitChange: (Boolean) -> Unit = {},
     onOtaAutoCheckChange: (Boolean) -> Unit = {},
     onMaxActiveWebViewsChange: (Int) -> Unit = {},
+    onSaveCustomBridgeUrl: (String) -> Unit = {},
     isCheckingForUpdate: Boolean = false,
     hibernatedTabsCount: Int = 0,
     onCheckForUpdatesNow: () -> Unit = {},
     onShareApp: () -> Unit = {},
+    onDeleteSpecificHistory: () -> Unit = {},
+    onDeleteSpecificCookies: () -> Unit = {},
+    onDeleteSpecificCaches: () -> Unit = {},
+    onDeleteSpecificFavorites: () -> Unit = {},
     onClearAllBrowsingData: () -> Unit,
+    openAdvancedOnLaunch: Boolean = false,
     onBack: () -> Unit
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -105,10 +137,20 @@ fun SettingsScreen(
     val cardBg = MaterialTheme.colorScheme.surface
     val dividerColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
 
-    var expandedSection by remember { mutableStateOf<String?>(null) }
+    var subScreen by remember(openAdvancedOnLaunch) {
+        mutableStateOf(if (openAdvancedOnLaunch) SettingsSubScreen.ADVANCED else SettingsSubScreen.ROOT)
+    }
 
-    fun toggleSection(key: String) {
-        expandedSection = if (expandedSection == key) null else key
+    val navigateBack: () -> Unit = {
+        when (subScreen) {
+            SettingsSubScreen.DELETE_SPECIFIC_DATA -> subScreen = SettingsSubScreen.MANAGE_DATA
+            SettingsSubScreen.ROOT -> onBack()
+            else -> subScreen = SettingsSubScreen.ROOT
+        }
+    }
+
+    BackHandler(enabled = subScreen != SettingsSubScreen.ROOT) {
+        navigateBack()
     }
 
     Scaffold(
@@ -120,9 +162,9 @@ fun SettingsScreen(
                     titleContentColor = MaterialTheme.colorScheme.onSurface,
                     navigationIconContentColor = MaterialTheme.colorScheme.onSurface
                 ),
-                title = { Text("Settings", fontWeight = FontWeight.SemiBold) },
+                title = { Text(subScreen.title, fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = navigateBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 }
@@ -138,103 +180,180 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp)
                 .padding(bottom = 28.dp)
         ) {
-            // Top Brand Identity Card (Replaces Quetta Sync Account)
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = cardBg,
-                tonalElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(accentCyan.copy(alpha = 0.16f))
+            when (subScreen) {
+                SettingsSubScreen.ROOT -> {
+                    // Brand Identity Card with Pravej Ahmad credit
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = cardBg,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            tint = accentCyan,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = BrandConfig.APP_NAME,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "v${BrandConfig.VERSION_NAME} · Zero-PII · Universal AI MCP · Free Forever",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            // SECTION 1: GENERAL
-            SettingsGroupLabel("GENERAL")
-
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = cardBg,
-                tonalElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // Search Engine
-                    ExpandableSettingsRow(
-                        icon = Icons.Default.Search,
-                        title = "Search Engine",
-                        subtitle = prefs.searchEngine.label,
-                        accentColor = accentCyan,
-                        expanded = expandedSection == "search",
-                        onClick = { toggleSection("search") }
-                    )
-                    AnimatedVisibility(visible = expandedSection == "search") {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 52.dp, end = 16.dp, bottom = 14.dp)
+                                .padding(16.dp)
                         ) {
-                            SearchEngine.entries.forEach { engine ->
-                                FilterChip(
-                                    selected = prefs.searchEngine == engine,
-                                    onClick = { onSearchEngineChange(engine) },
-                                    label = { Text(engine.label) }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(accentCyan.copy(alpha = 0.16f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = accentCyan,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = BrandConfig.APP_NAME,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "v${BrandConfig.VERSION_NAME} · ${BrandConfig.DEVELOPER_ATTRIBUTION}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
                     }
 
-                    HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                    SettingsGroupLabel("GENERAL")
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            NavSettingsRow(Icons.Default.Search, "Search Engine", prefs.searchEngine.label, accentCyan) {
+                                subScreen = SettingsSubScreen.SEARCH_ENGINE
+                            }
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            NavSettingsRow(
+                                Icons.Default.Palette,
+                                "Appearance",
+                                "${prefs.themeMode.label} · ${if (prefs.addressBarAtBottom) "Bottom Bar" else "Top Bar"}",
+                                accentCyan
+                            ) { subScreen = SettingsSubScreen.APPEARANCE }
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            NavSettingsRow(Icons.Default.Download, "Download Settings", "Saved to Downloads/NavAI", accentCyan) {
+                                subScreen = SettingsSubScreen.DOWNLOADS
+                            }
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            NavSettingsRow(
+                                Icons.Default.AccessibilityNew,
+                                "Accessibility & Performance",
+                                "Text ${prefs.webTextZoomPercent}% · Max ${prefs.maxActiveWebViews} RAM tabs",
+                                accentCyan
+                            ) { subScreen = SettingsSubScreen.ACCESSIBILITY }
+                        }
+                    }
 
-                    // Appearance
-                    ExpandableSettingsRow(
-                        icon = Icons.Default.Palette,
-                        title = "Appearance",
-                        subtitle = "${prefs.themeMode.label} · ${if (prefs.addressBarAtBottom) "Bottom Bar" else "Top Bar"}",
-                        accentColor = accentCyan,
-                        expanded = expandedSection == "appearance",
-                        onClick = { toggleSection("appearance") }
+                    SettingsGroupLabel("PRIVACY & SECURITY")
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            NavSettingsRow(
+                                Icons.Default.Shield,
+                                "Privacy Guard",
+                                if (prefs.adBlockEnabled) "AdBlock ON · .gov.in safe" else "AdBlock Paused",
+                                accentCyan
+                            ) { subScreen = SettingsSubScreen.PRIVACY_GUARD }
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            NavSettingsRow(
+                                Icons.Default.Lock,
+                                "Lock Access",
+                                if (prefs.privacyLockEnabled) "Biometric / PIN Vault ON" else "Unlocked",
+                                accentCyan
+                            ) { subScreen = SettingsSubScreen.LOCK_ACCESS }
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            NavSettingsRow(Icons.Default.CleaningServices, "Manage Data", "History, Cookies, Caches & Zero-PII", accentCyan) {
+                                subScreen = SettingsSubScreen.MANAGE_DATA
+                            }
+                        }
+                    }
+
+                    SettingsGroupLabel("ADVANCED & ABOUT")
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            NavSettingsRow(
+                                Icons.Default.Tune,
+                                "Advanced",
+                                if (prefs.mcpRelayUrl.isBlank()) "Default Free AI Bridge" else "Custom AI Bridge URL",
+                                accentCyan
+                            ) { subScreen = SettingsSubScreen.ADVANCED }
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            NavSettingsRow(
+                                Icons.Default.SystemUpdate,
+                                "App Updates (Free GitHub OTA)",
+                                if (isCheckingForUpdate) "Checking…" else "v${BrandConfig.VERSION_NAME}",
+                                accentCyan
+                            ) { subScreen = SettingsSubScreen.UPDATES }
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            NavSettingsRow(Icons.Default.Share, "Share ${BrandConfig.APP_NAME}", "Invite friends to NavAI Browser", accentCyan) {
+                                onShareApp()
+                            }
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            NavSettingsRow(Icons.Default.Info, "About ${BrandConfig.APP_NAME}", "v${BrandConfig.VERSION_NAME} · ${BrandConfig.DEVELOPER_NAME}", accentCyan) {
+                                subScreen = SettingsSubScreen.ABOUT
+                            }
+                        }
+                    }
+                }
+
+                SettingsSubScreen.SEARCH_ENGINE -> {
+                    Text(
+                        text = "Choose your default search engine. You can also switch anytime from the left icon inside the search bar.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    AnimatedVisibility(visible = expandedSection == "appearance") {
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            SearchEngine.entries.forEachIndexed { idx, engine ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSearchEngineChange(engine) }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(engine.badgeColorHex))
+                                    ) {
+                                        Text(engine.shortCode, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Text(
+                                        text = engine.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (prefs.searchEngine == engine) FontWeight.Bold else FontWeight.Normal,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (prefs.searchEngine == engine) {
+                                        Icon(Icons.Default.Check, contentDescription = "Selected", tint = accentCyan)
+                                    }
+                                }
+                                if (idx < SearchEngine.entries.lastIndex) {
+                                    HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsSubScreen.APPEARANCE -> {
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(16.dp)
                         ) {
+                            Text("Theme Mode", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = accentCyan)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AppThemeMode.entries.forEach { mode ->
                                     FilterChip(
@@ -244,101 +363,46 @@ fun SettingsScreen(
                                     )
                                 }
                             }
-                            InlineToggleRow(
-                                title = "Bottom Address Bar",
-                                subtitle = "One-handed thumb bar (off moves bar to top)",
-                                checked = prefs.addressBarAtBottom,
-                                onCheckedChange = onAddressBarPositionChange
-                            )
-                            InlineToggleRow(
-                                title = "Force Dark Web Pages",
-                                subtitle = "Darkens bright white websites",
-                                checked = prefs.forceDarkWebPages,
-                                onCheckedChange = onForceDarkChange
-                            )
-                            InlineToggleRow(
-                                title = "Pull-to-Refresh",
-                                subtitle = "Turn off while filling long forms",
-                                checked = prefs.pullToRefreshEnabled,
-                                onCheckedChange = onPullToRefreshChange
-                            )
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            InlineToggleRow("Bottom Address Bar", "Ergonomic one-handed thumb bar (off moves to top)", prefs.addressBarAtBottom, onAddressBarPositionChange)
+                            InlineToggleRow("Force Dark Web Pages", "Applies dark theme to bright white sites", prefs.forceDarkWebPages, onForceDarkChange)
+                            InlineToggleRow("Pull-to-Refresh", "Swipe down to reload page (turn off for long forms)", prefs.pullToRefreshEnabled, onPullToRefreshChange)
+                            InlineToggleRow("Grid Tab Switcher", "Show open tabs in 2-column grid (off uses list view)", prefs.defaultTabViewGrid, onDefaultTabViewGridChange)
                         }
                     }
+                }
 
-                    HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
-
-                    // Video Options
-                    ExpandableSettingsRow(
-                        icon = Icons.Default.SmartDisplay,
-                        title = "Video Options",
-                        subtitle = if (prefs.backgroundVideoAudioEnabled) "Background Audio ON" else "Background Audio OFF",
-                        accentColor = accentCyan,
-                        expanded = expandedSection == "video",
-                        onClick = { toggleSection("video") }
-                    )
-                    AnimatedVisibility(visible = expandedSection == "video") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
-                        ) {
-                            InlineToggleRow(
-                                title = "Background Video Audio",
-                                subtitle = "Keep HTML5 video audio playing when screen is off",
-                                checked = prefs.backgroundVideoAudioEnabled,
-                                onCheckedChange = onBackgroundAudioChange
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
-
-                    // Download Settings
-                    ExpandableSettingsRow(
-                        icon = Icons.Default.Download,
-                        title = "Download Settings",
-                        subtitle = "Saved to Downloads/NavAI",
-                        accentColor = accentCyan,
-                        expanded = expandedSection == "downloads",
-                        onClick = { toggleSection("downloads") }
-                    )
-                    AnimatedVisibility(visible = expandedSection == "downloads") {
-                        Text(
-                            text = "All downloads, PDFs, offline MHTML pages, and resized Sarkari photos are saved locally in Downloads/NavAI. Private downloads are hidden from Gallery (.nomedia).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 52.dp, end = 16.dp, bottom = 14.dp)
-                        )
-                    }
-
-                    HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
-
-                    // Accessibility & RAM Hibernation
-                    ExpandableSettingsRow(
-                        icon = Icons.Default.AccessibilityNew,
-                        title = "Accessibility & Performance",
-                        subtitle = "Max ${prefs.maxActiveWebViews} active tabs · Hibernated: $hibernatedTabsCount",
-                        accentColor = accentCyan,
-                        expanded = expandedSection == "accessibility",
-                        onClick = { toggleSection("accessibility") }
-                    )
-                    AnimatedVisibility(visible = expandedSection == "accessibility") {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
-                        ) {
-                            InlineToggleRow(
-                                title = "Default Desktop Mode",
-                                subtitle = "Open new tabs with Desktop Chrome view",
-                                checked = prefs.defaultDesktopMode,
-                                onCheckedChange = onDefaultDesktopChange
-                            )
+                SettingsSubScreen.DOWNLOADS -> {
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
+                            Text("Download Location", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = accentCyan)
+                            Text("Internal Storage / Downloads / NavAI", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = "Active WebViews in RAM (Low-RAM Protection)",
+                                text = "All downloaded PDFs, admit cards, offline MHTML pages, and resized Sarkari photos are saved cleanly inside Downloads/NavAI. Private Vault files stay hidden from your phone Gallery (.nomedia).",
                                 style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                SettingsSubScreen.ACCESSIBILITY -> {
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(16.dp)) {
+                            Text("Default Web Text Size: ${prefs.webTextZoomPercent}%", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Slider(
+                                value = prefs.webTextZoomPercent.toFloat(),
+                                onValueChange = { onWebTextZoomChange(((it / 5f).roundToInt() * 5).coerceIn(75, 200)) },
+                                valueRange = 75f..200f
+                            )
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            InlineToggleRow("Default Desktop Mode", "Open new tabs with Desktop Chrome layout", prefs.defaultDesktopMode, onDefaultDesktopChange)
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            Text("Active WebViews in RAM (Low-RAM Protection)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Hibernated tabs right now: $hibernatedTabsCount. Keeping 3–4 active tabs keeps 3GB/4GB RAM phones ultra-fast.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(3, 4, 5, 6).forEach { limit ->
@@ -352,107 +416,41 @@ fun SettingsScreen(
                         }
                     }
                 }
-            }
 
-            // SECTION 2: PRIVACY & SECURITY
-            SettingsGroupLabel("PRIVACY & SECURITY")
-
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = cardBg,
-                tonalElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // Privacy Guard (AdBlock)
-                    ExpandableSettingsRow(
-                        icon = Icons.Default.Shield,
-                        title = "Privacy Guard",
-                        subtitle = if (prefs.adBlockEnabled) "Offline AdBlock ON (.gov.in safe)" else "AdBlock Paused",
-                        accentColor = accentCyan,
-                        expanded = expandedSection == "guard",
-                        onClick = { toggleSection("guard") }
-                    )
-                    AnimatedVisibility(visible = expandedSection == "guard") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
-                        ) {
-                            InlineToggleRow(
-                                title = "Offline Ad & Tracker Shield",
-                                subtitle = "O(1) host blocking (auto-whitelists .gov.in / .nic.in)",
-                                checked = prefs.adBlockEnabled,
-                                onCheckedChange = onAdBlockChange
-                            )
+                SettingsSubScreen.PRIVACY_GUARD -> {
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(16.dp)) {
+                            InlineToggleRow("Offline Ad & Tracker Shield", "Fast O(1) host blocking (auto-whitelists .gov.in / .nic.in)", prefs.adBlockEnabled, onAdBlockChange)
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            InlineToggleRow("Always Use HTTPS", "Automatically upgrades insecure HTTP sites to HTTPS", prefs.alwaysUseHttps, onAlwaysUseHttpsChange)
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            InlineToggleRow("Stop Apps from Opening", "Blocks third-party sites from jumping into external apps", prefs.stopAppRedirects, onStopAppRedirectsChange)
                         }
                     }
+                }
 
-                    HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
-
-                    // Lock Access
-                    ExpandableSettingsRow(
-                        icon = Icons.Default.Lock,
-                        title = "Lock Access",
-                        subtitle = if (prefs.privacyLockEnabled) "Biometric / PIN Vault ON" else "Unlocked",
-                        accentColor = accentCyan,
-                        expanded = expandedSection == "lock",
-                        onClick = { toggleSection("lock") }
-                    )
-                    AnimatedVisibility(visible = expandedSection == "lock") {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
-                        ) {
-                            InlineToggleRow(
-                                title = "Biometric / PIN Privacy Lock",
-                                subtitle = "Locks Private Tabs, Vault Bookmarks & Downloads",
-                                checked = prefs.privacyLockEnabled,
-                                onCheckedChange = onPrivacyLockChange
-                            )
-                            InlineToggleRow(
-                                title = "Block Screenshots in Private Tabs",
-                                subtitle = "Enables Android FLAG_SECURE on Private Tabs",
-                                checked = prefs.blockScreenshotsInPrivateTabs,
-                                onCheckedChange = onBlockScreenshotsChange
-                            )
+                SettingsSubScreen.LOCK_ACCESS -> {
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(16.dp)) {
+                            InlineToggleRow("Biometric / PIN Privacy Lock", "Locks Private Tabs, Vault Bookmarks & Private Files", prefs.privacyLockEnabled, onPrivacyLockChange)
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            InlineToggleRow("Block Screenshots in Private Tabs", "Enables Android FLAG_SECURE inside Incognito & Vault", prefs.blockScreenshotsInPrivateTabs, onBlockScreenshotsChange)
                         }
                     }
+                }
 
-                    HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
-
-                    // Manage Data
-                    ExpandableSettingsRow(
-                        icon = Icons.Default.CleaningServices,
-                        title = "Manage Data",
-                        subtitle = "History, Cache, Cookies & Zero-PII",
-                        accentColor = accentCyan,
-                        expanded = expandedSection == "data",
-                        onClick = { toggleSection("data") }
-                    )
-                    AnimatedVisibility(visible = expandedSection == "data") {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
-                        ) {
-                            InlineToggleRow(
-                                title = "Save Browsing History",
-                                subtitle = "Incognito tabs never save history",
-                                checked = prefs.saveHistoryEnabled,
-                                onCheckedChange = onSaveHistoryChange
-                            )
-                            InlineToggleRow(
-                                title = "Auto-Clear on Exit",
-                                subtitle = "Clears cache & cookies when closing NavAI",
-                                checked = prefs.autoClearOnExitEnabled,
-                                onCheckedChange = onAutoClearOnExitChange
-                            )
+                SettingsSubScreen.MANAGE_DATA -> {
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(16.dp)) {
+                            InlineToggleRow("Save Browsing History", "Incognito tabs never record history", prefs.saveHistoryEnabled, onSaveHistoryChange)
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            InlineToggleRow("Auto-Clear on Exit", "Automatically clears cache & cookies on closing app", prefs.autoClearOnExitEnabled, onAutoClearOnExitChange)
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            NavSettingsRow(Icons.Default.CleaningServices, "Delete Specific Data", "History, Cookies, Caches, Favorites", accentCyan) {
+                                subScreen = SettingsSubScreen.DELETE_SPECIFIC_DATA
+                            }
                             Text(
-                                text = "Zero-PII Guarantee: ${BrandConfig.APP_NAME} never stores your Aadhaar, PAN, name, phone, or form answers on disk or any server.",
+                                text = "Zero-PII Guarantee: ${BrandConfig.APP_NAME} never stores Aadhaar, PAN, name, phone, or form answers on disk or any server.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -467,40 +465,75 @@ fun SettingsScreen(
                         }
                     }
                 }
-            }
 
-            // SECTION 3: ABOUT & FREE UPDATES
-            SettingsGroupLabel("ABOUT")
+                SettingsSubScreen.DELETE_SPECIFIC_DATA -> {
+                    // Quetta-style Delete Specific Data (strictly NO Playlist!)
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            DeleteSpecificRow(Icons.Default.History, "History", accentCyan, onDeleteSpecificHistory)
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            DeleteSpecificRow(Icons.Default.Cookie, "Cookies", accentCyan, onDeleteSpecificCookies)
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            DeleteSpecificRow(Icons.Default.Storage, "Caches", accentCyan, onDeleteSpecificCaches)
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            DeleteSpecificRow(Icons.Default.Bookmark, "Favorites", accentCyan, onDeleteSpecificFavorites)
+                        }
+                    }
+                }
 
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = cardBg,
-                tonalElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // Free GitHub OTA Update
-                    ExpandableSettingsRow(
-                        icon = Icons.Default.SystemUpdate,
-                        title = "App Updates (Free GitHub OTA)",
-                        subtitle = if (isCheckingForUpdate) "Checking…" else "v${BrandConfig.VERSION_NAME}",
-                        accentColor = accentCyan,
-                        expanded = expandedSection == "updates",
-                        onClick = { toggleSection("updates") }
-                    )
-                    AnimatedVisibility(visible = expandedSection == "updates") {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
-                        ) {
-                            InlineToggleRow(
-                                title = "Auto-Check Updates (24h)",
-                                subtitle = "Checks GitHub Releases max once per day",
-                                checked = prefs.otaAutoCheckEnabled,
-                                onCheckedChange = onOtaAutoCheckChange
+                SettingsSubScreen.ADVANCED -> {
+                    var bridgeUrlInput by remember(prefs.mcpRelayUrl) { mutableStateOf(prefs.mcpRelayUrl) }
+                    var savedFeedback by remember { mutableStateOf(false) }
+
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
+                            Text("Custom AI Bridge Server URL (Optional)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Leave blank to use the built-in free Cloudflare AI Bridge (${BrandConfig.DEFAULT_MCP_BRIDGE_URL}). Only enter a URL here if you deployed your own Cloudflare Workers or Node bridge.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            OutlinedTextField(
+                                value = bridgeUrlInput,
+                                onValueChange = { bridgeUrlInput = it; savedFeedback = false },
+                                label = { Text("Bridge HTTPS URL") },
+                                placeholder = { Text(BrandConfig.DEFAULT_MCP_BRIDGE_URL) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = {
+                                        onSaveCustomBridgeUrl(bridgeUrlInput.trim())
+                                        savedFeedback = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Save Bridge URL")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        bridgeUrlInput = ""
+                                        onSaveCustomBridgeUrl("")
+                                        savedFeedback = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Reset Default")
+                                }
+                            }
+                            if (savedFeedback) {
+                                Text("Bridge server setting saved!", color = Color(0xFF10B981), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
+                SettingsSubScreen.UPDATES -> {
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
+                            InlineToggleRow("Auto-Check Updates (24h)", "Checks GitHub Releases max once per day", prefs.otaAutoCheckEnabled, onOtaAutoCheckChange)
                             Button(
                                 onClick = onCheckForUpdatesNow,
                                 enabled = !isCheckingForUpdate,
@@ -511,56 +544,23 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
 
-                    HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
-
-                    // Share App
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onShareApp)
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = null,
-                            tint = accentCyan,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Text(
-                            text = "Share NavAI Browser",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
-
-                    // About NavAI Browser
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = null,
-                            tint = accentCyan,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                SettingsSubScreen.ABOUT -> {
+                    Surface(shape = RoundedCornerShape(20.dp), color = cardBg, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(18.dp)) {
+                            Text(BrandConfig.APP_NAME, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = accentCyan)
+                            Text("Version ${BrandConfig.VERSION_NAME} (Build ${BrandConfig.VERSION_CODE})", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(BrandConfig.APP_SLOGAN, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
                             Text(
-                                text = "About ${BrandConfig.APP_NAME}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
+                                text = BrandConfig.DEVELOPER_ATTRIBUTION,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = accentCyan
                             )
                             Text(
-                                text = "v${BrandConfig.VERSION_NAME} · Native Chromium WebView · ${BrandConfig.MCP_ENGINE_STATUS}",
+                                text = "Engine: Native Android Chromium WebView · Zero-PII Architecture · Zero-Firebase Cloudflare WebSocket Hibernation Bridge · Full OAuth 2.1 + MCP + Sarvam Custom REST API.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -585,12 +585,11 @@ private fun SettingsGroupLabel(label: String) {
 }
 
 @Composable
-private fun ExpandableSettingsRow(
+private fun NavSettingsRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
     accentColor: Color,
-    expanded: Boolean,
     onClick: () -> Unit
 ) {
     Row(
@@ -600,31 +599,40 @@ private fun ExpandableSettingsRow(
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = accentColor,
-            modifier = Modifier.size(22.dp)
-        )
+        Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(22.dp))
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Icon(
-            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp)
         )
+    }
+}
+
+@Composable
+private fun DeleteSpecificRow(
+    icon: ImageVector,
+    label: String,
+    accentColor: Color,
+    onDelete: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(22.dp))
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Default.Delete, contentDescription = "Delete $label", tint = Color(0xFFEF4444))
+        }
     }
 }
 
@@ -642,16 +650,8 @@ private fun InlineToggleRow(
             .padding(vertical = 4.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(modifier = Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)

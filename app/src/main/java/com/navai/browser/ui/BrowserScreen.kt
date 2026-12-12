@@ -7,6 +7,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,12 +25,19 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,15 +56,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.navai.browser.ui.theme.NavBarDark
-import com.navai.browser.ui.theme.NavBarLight
-import com.navai.browser.ui.theme.NavIncognitoBg
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.navai.browser.adblock.AdBlockEngine
 import com.navai.browser.adblock.FilterListUpdater
@@ -72,8 +79,6 @@ import com.navai.browser.downloads.DownloadController
 import com.navai.browser.engine.OfflinePageSaver
 import com.navai.browser.engine.TabManager
 import com.navai.browser.mcp.McpSessionManager
-import com.navai.browser.media.HlsAndVideoDownloader
-import com.navai.browser.media.MediaSnifferInterceptor
 import com.navai.browser.plugins.BuiltInPluginsController
 import com.navai.browser.plugins.UserscriptEngine
 import com.navai.browser.privacy.PrivacyCleaner
@@ -82,10 +87,13 @@ import com.navai.browser.recipes.FormRecipeRunner
 import com.navai.browser.recipes.RecipePrivacyValidator
 import com.navai.browser.recipes.RecipeSaveOutcome
 import com.navai.browser.tools.SarkariImageResizer
+import com.navai.browser.ui.mcp.AiConnectorsScreen
 import com.navai.browser.ui.mcp.HumanStepPauseDialog
-import com.navai.browser.ui.mcp.McpConnectSheet
 import com.navai.browser.ui.mcp.McpLiveOverlay
 import com.navai.browser.ui.recipes.FormRecipesSheet
+import com.navai.browser.ui.theme.NavBarDark
+import com.navai.browser.ui.theme.NavBarLight
+import com.navai.browser.ui.theme.NavIncognitoBg
 import com.navai.browser.ui.tools.PhotoResizerScreen
 import com.navai.browser.ui.updater.UpdateAvailableDialog
 import com.navai.browser.updater.ApkInstallOutcome
@@ -105,17 +113,17 @@ private enum class ActiveScreen {
     PRIVACY_VAULT,
     PLUGINS_SCRIPTS,
     PHOTO_RESIZER,
+    AI_CONNECTORS,
     SETTINGS
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowserScreen(
     tabManager: TabManager,
     mcpSessionManager: McpSessionManager,
     adBlockEngine: AdBlockEngine,
     filterListUpdater: FilterListUpdater,
-    mediaSnifferInterceptor: MediaSnifferInterceptor,
-    hlsAndVideoDownloader: HlsAndVideoDownloader,
     userscriptEngine: UserscriptEngine,
     builtInPluginsController: BuiltInPluginsController,
     formRecipeRecorder: FormRecipeRecorder,
@@ -131,7 +139,6 @@ fun BrowserScreen(
     blockedPopupUrl: String?,
     onDismissBlockedPopup: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
-    onEnterPipMode: () -> Unit,
     onRequestBiometricAuth: (
         title: String,
         subtitle: String,
@@ -149,9 +156,10 @@ fun BrowserScreen(
     val tabsState by tabManager.state.collectAsState()
     val activePageZoom by tabManager.activePageZoom.collectAsState()
     val pendingSslError by tabManager.pendingSslError.collectAsState()
+    val pendingContextMenu by tabManager.pendingContextMenu.collectAsState()
+    val recentClosedTabs by tabManager.recentClosedTabs.collectAsState()
     val mcpState by mcpSessionManager.uiState.collectAsState()
     val adBlockStats by adBlockEngine.stats.collectAsState()
-    val mediaByTab by mediaSnifferInterceptor.mediaByTab.collectAsState()
     val userscripts by userscriptEngine.scripts.collectAsState()
     val pluginState by builtInPluginsController.state.collectAsState()
     val ttsState by builtInPluginsController.ttsReader.state.collectAsState()
@@ -159,13 +167,10 @@ fun BrowserScreen(
 
     val activeTab = tabsState.activeTab ?: return
     val activeTabBlockedCount = adBlockStats.blockedCountByTab[activeTab.id] ?: 0
-    val activeTabDetectedMedia = mediaByTab[activeTab.id].orEmpty()
 
-    // Ensure a stable zero-PII Universal MCP routing key exists on this device
-    LaunchedEffect(prefs.mcpUniversalKey) {
-        if (prefs.mcpUniversalKey.length < 32) {
-            settings.ensureMcpUniversalKey()
-        }
+    // Ensure stable zero-PII Device ID & Secret exist once per installation
+    LaunchedEffect(Unit) {
+        settings.ensureDeviceIdentity()
     }
 
     val speedDialItems by database.speedDialDao().observeAll().collectAsState(initial = emptyList())
@@ -187,16 +192,15 @@ fun BrowserScreen(
     }
 
     var currentScreen by remember { mutableStateOf(ActiveScreen.BROWSER) }
+    var openSettingsAtAdvanced by remember { mutableStateOf(false) }
     var showTabSwitcher by remember { mutableStateOf(false) }
     var showMenuSheet by remember { mutableStateOf(false) }
-    var showMcpSheet by remember { mutableStateOf(false) }
-    var showShieldAndMediaSheet by remember { mutableStateOf(false) }
+    var showShieldSheet by remember { mutableStateOf(false) }
     var showFormRecipesSheet by remember { mutableStateOf(false) }
 
-    // Phase 3 & 4 interactive states
+    // Interactive states
     var isVaultUnlocked by remember { mutableStateOf(false) }
     var isRefreshingFilters by remember { mutableStateOf(false) }
-    var isDownloadingMedia by remember { mutableStateOf(false) }
     var isRecipeBusy by remember { mutableStateOf(false) }
     var isCheckingOta by remember { mutableStateOf(false) }
     var availableOtaRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
@@ -243,24 +247,28 @@ fun BrowserScreen(
         }
     }
 
-    // Double-back-to-exit guard
+    // Native hand swipe-back navigation (never closes app while pages/child tabs remain)
     var lastBackPressTime by remember { mutableLongStateOf(0L) }
 
     BackHandler {
         when {
             fullscreenVideoView != null -> onExitFullscreenVideo()
+            pendingSslError != null -> tabManager.resolvePendingSslError(false)
+            pendingContextMenu != null -> tabManager.dismissContextMenu()
             showFindBar -> {
                 showFindBar = false
                 findQuery = ""
                 tabManager.getActiveWebView()?.clearMatches()
             }
-            showMcpSheet -> showMcpSheet = false
             availableOtaRelease != null -> availableOtaRelease = null
             showFormRecipesSheet -> showFormRecipesSheet = false
-            showShieldAndMediaSheet -> showShieldAndMediaSheet = false
+            showShieldSheet -> showShieldSheet = false
             showMenuSheet -> showMenuSheet = false
             showTabSwitcher -> showTabSwitcher = false
-            currentScreen != ActiveScreen.BROWSER -> currentScreen = ActiveScreen.BROWSER
+            currentScreen != ActiveScreen.BROWSER -> {
+                openSettingsAtAdvanced = false
+                currentScreen = ActiveScreen.BROWSER
+            }
             tabManager.goBackInActiveTab() -> Unit
             else -> {
                 val now = System.currentTimeMillis()
@@ -298,9 +306,20 @@ fun BrowserScreen(
     }
 
     when (currentScreen) {
-        ActiveScreen.BOOKMARKS -> {
-            BookmarksScreen(
+        ActiveScreen.BOOKMARKS,
+        ActiveScreen.HISTORY,
+        ActiveScreen.DOWNLOADS -> {
+            val initialHubTab = when (currentScreen) {
+                ActiveScreen.BOOKMARKS -> 0
+                ActiveScreen.HISTORY -> 1
+                else -> 2
+            }
+            LibraryHubScreen(
+                initialTab = initialHubTab,
                 bookmarks = publicBookmarks,
+                historyItems = historyItems,
+                downloads = publicDownloads,
+                savedPages = savedPages,
                 onOpenUrl = { url ->
                     tabManager.loadUrlInTab(activeTab.id, url)
                     currentScreen = ActiveScreen.BROWSER
@@ -311,19 +330,7 @@ fun BrowserScreen(
                 onDeleteBookmark = { bm ->
                     scope.launch(Dispatchers.IO) { database.bookmarkDao().delete(bm) }
                 },
-                onBack = { currentScreen = ActiveScreen.BROWSER }
-            )
-            return
-        }
-
-        ActiveScreen.HISTORY -> {
-            HistoryScreen(
-                historyItems = historyItems,
-                onOpenUrl = { url ->
-                    tabManager.loadUrlInTab(activeTab.id, url)
-                    currentScreen = ActiveScreen.BROWSER
-                },
-                onDeleteItem = { item ->
+                onDeleteHistoryItem = { item ->
                     scope.launch(Dispatchers.IO) { database.historyDao().delete(item) }
                 },
                 onClearAllBrowsingData = {
@@ -331,15 +338,6 @@ fun BrowserScreen(
                     tabManager.clearAllBrowsingCacheAndCookies()
                     Toast.makeText(context, "History, cache & cookies cleared", Toast.LENGTH_SHORT).show()
                 },
-                onBack = { currentScreen = ActiveScreen.BROWSER }
-            )
-            return
-        }
-
-        ActiveScreen.DOWNLOADS -> {
-            DownloadsScreen(
-                downloads = publicDownloads,
-                savedPages = savedPages,
                 onOpenDownload = { item ->
                     if (!downloadController.openDownloadedFile(item)) {
                         Toast.makeText(context, "File not found on device storage", Toast.LENGTH_SHORT).show()
@@ -365,6 +363,16 @@ fun BrowserScreen(
                         runCatching { File(saved.archiveFilePath).delete() }
                         database.savedPageDao().delete(saved)
                     }
+                },
+                onImportBookmarks = { imported ->
+                    scope.launch(Dispatchers.IO) {
+                        imported.forEach { (title, url) ->
+                            database.bookmarkDao().upsert(
+                                BookmarkEntity(title = title, url = url, isPrivate = false)
+                            )
+                        }
+                    }
+                    Toast.makeText(context, "Imported ${imported.size} favorites", Toast.LENGTH_SHORT).show()
                 },
                 onBack = { currentScreen = ActiveScreen.BROWSER }
             )
@@ -408,7 +416,7 @@ fun BrowserScreen(
                 },
                 onOpenPrivateMedia = { item ->
                     if (!downloadController.openDownloadedFile(item)) {
-                        Toast.makeText(context, "Private media file not found", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Private file not found", Toast.LENGTH_SHORT).show()
                     }
                 },
                 onDeletePrivateMedia = { item -> downloadController.deleteDownloadedFile(item) },
@@ -499,9 +507,64 @@ fun BrowserScreen(
             return
         }
 
+        ActiveScreen.AI_CONNECTORS -> {
+            AiConnectorsScreen(
+                uiState = mcpState,
+                activePageTitle = activeTab.title.ifBlank { UrlUtils.extractDisplayHost(activeTab.url) },
+                customBlockedDomains = prefs.customBlockedDomains,
+                onGenerateConnector = { label, modelHint ->
+                    onRequestNotificationPermission()
+                    mcpSessionManager.generatePermanentConnector(label, modelHint)
+                },
+                onRefreshConnectors = { mcpSessionManager.refreshConnectorsFromBridge() },
+                onRenameConnector = { id, newLabel -> mcpSessionManager.renameConnector(id, newLabel) },
+                onRotateConnector = { id ->
+                    mcpSessionManager.rotateConnectorToken(id) { _, msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onTerminateConnector = { id ->
+                    mcpSessionManager.terminateConnector(id)
+                    Toast.makeText(context, "AI Connector terminated immediately (401)", Toast.LENGTH_SHORT).show()
+                },
+                onDeleteRevokedConnector = { id -> mcpSessionManager.deleteRevokedConnectorFromList(id) },
+                onToggleBridge = { enabled ->
+                    if (enabled) onRequestNotificationPermission()
+                    mcpSessionManager.toggleBridgeEnabled(enabled)
+                },
+                onEmergencyStop = { mcpSessionManager.emergencyStop() },
+                onCopyFormPrompt = {
+                    scope.launch {
+                        val result = mcpSessionManager.buildZeroMcpPromptForActiveTab()
+                        result.onSuccess { promptText ->
+                            clipboard.setText(AnnotatedString(promptText))
+                            Toast.makeText(
+                                context,
+                                "Form Prompt copied! Paste into Sarvam, ChatGPT, Claude, or Gemini.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }.onFailure { err ->
+                            Toast.makeText(context, err.message ?: "Unable to read form", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
+                onRunZeroMcpJson = { rawJson -> mcpSessionManager.runZeroMcpActionPlan(rawJson) },
+                onUpdateCustomBlockedDomains = { updated ->
+                    scope.launch { settings.setCustomBlockedDomains(updated) }
+                },
+                onOpenAdvancedSettings = {
+                    openSettingsAtAdvanced = true
+                    currentScreen = ActiveScreen.SETTINGS
+                },
+                onClose = { currentScreen = ActiveScreen.BROWSER }
+            )
+            return
+        }
+
         ActiveScreen.SETTINGS -> {
             SettingsScreen(
                 prefs = prefs,
+                openAdvancedOnLaunch = openSettingsAtAdvanced,
                 onThemeModeChange = { mode -> scope.launch { settings.setThemeMode(mode) } },
                 onForceDarkChange = { enabled ->
                     scope.launch { settings.setForceDarkWebPages(enabled) }
@@ -512,8 +575,14 @@ fun BrowserScreen(
                 onPullToRefreshChange = { enabled -> scope.launch { settings.setPullToRefreshEnabled(enabled) } },
                 onDefaultDesktopChange = { enabled -> scope.launch { settings.setDefaultDesktopMode(enabled) } },
                 onSaveHistoryChange = { enabled -> scope.launch { settings.setSaveHistoryEnabled(enabled) } },
+                onAlwaysUseHttpsChange = { enabled -> scope.launch { settings.setAlwaysUseHttps(enabled) } },
+                onStopAppRedirectsChange = { enabled -> scope.launch { settings.setStopAppRedirects(enabled) } },
+                onWebTextZoomChange = { pct ->
+                    scope.launch { settings.setWebTextZoomPercent(pct) }
+                    tabManager.applyDefaultTextZoomToAllWebViews(pct)
+                },
+                onDefaultTabViewGridChange = { grid -> scope.launch { settings.setDefaultTabViewGrid(grid) } },
                 onAdBlockChange = { enabled -> scope.launch { settings.setAdBlockEnabled(enabled) } },
-                onBackgroundAudioChange = { enabled -> scope.launch { settings.setBackgroundVideoAudioEnabled(enabled) } },
                 onPrivacyLockChange = { enabled -> scope.launch { settings.setPrivacyLockEnabled(enabled) } },
                 onBlockScreenshotsChange = { enabled -> scope.launch { settings.setBlockScreenshotsInPrivateTabs(enabled) } },
                 onAutoClearOnExitChange = { enabled -> scope.launch { settings.setAutoClearOnExitEnabled(enabled) } },
@@ -522,6 +591,10 @@ fun BrowserScreen(
                     scope.launch { settings.setMaxActiveWebViews(limit) }
                     tabManager.hibernationManager.setMaxActiveLimit(limit)
                     tabManager.hibernateIdleTabs(overrideLimit = limit, reason = "User updated active tab RAM limit")
+                },
+                onSaveCustomBridgeUrl = { customUrl ->
+                    scope.launch { settings.setMcpRelayUrl(customUrl) }
+                    Toast.makeText(context, "AI Bridge URL saved", Toast.LENGTH_SHORT).show()
                 },
                 isCheckingForUpdate = isCheckingOta,
                 hibernatedTabsCount = hibernationStats.hibernatedCount,
@@ -550,17 +623,36 @@ fun BrowserScreen(
                         type = "text/plain"
                         putExtra(
                             Intent.EXTRA_TEXT,
-                            "${BrandConfig.APP_NAME} v${BrandConfig.VERSION_NAME} — Free Zero-PII AI Browser for Indian Portals"
+                            "${BrandConfig.APP_NAME} v${BrandConfig.VERSION_NAME} — ${BrandConfig.APP_SLOGAN} (${BrandConfig.DEVELOPER_ATTRIBUTION})"
                         )
                     }
                     context.startActivity(Intent.createChooser(shareIntent, "Share ${BrandConfig.APP_NAME}"))
+                },
+                onDeleteSpecificHistory = {
+                    scope.launch(Dispatchers.IO) { database.historyDao().clearAll() }
+                    Toast.makeText(context, "History cleared", Toast.LENGTH_SHORT).show()
+                },
+                onDeleteSpecificCookies = {
+                    tabManager.clearCookiesOnly()
+                    Toast.makeText(context, "Cookies cleared", Toast.LENGTH_SHORT).show()
+                },
+                onDeleteSpecificCaches = {
+                    tabManager.clearCachesOnly()
+                    Toast.makeText(context, "Caches cleared", Toast.LENGTH_SHORT).show()
+                },
+                onDeleteSpecificFavorites = {
+                    scope.launch(Dispatchers.IO) { database.bookmarkDao().clearPublic() }
+                    Toast.makeText(context, "Favorites cleared", Toast.LENGTH_SHORT).show()
                 },
                 onClearAllBrowsingData = {
                     scope.launch(Dispatchers.IO) { database.historyDao().clearAll() }
                     tabManager.clearAllBrowsingCacheAndCookies()
                     Toast.makeText(context, "All browsing data cleared", Toast.LENGTH_SHORT).show()
                 },
-                onBack = { currentScreen = ActiveScreen.BROWSER }
+                onBack = {
+                    openSettingsAtAdvanced = false
+                    currentScreen = ActiveScreen.BROWSER
+                }
             )
             return
         }
@@ -573,18 +665,19 @@ fun BrowserScreen(
             tab = activeTab,
             tabCount = tabsState.tabs.size,
             atBottom = prefs.addressBarAtBottom,
+            searchEngine = prefs.searchEngine,
+            onSearchEngineChange = { engine -> scope.launch { settings.setSearchEngine(engine) } },
             mcpActive = mcpState.isSessionActive,
             adBlockEnabled = adBlockStats.globalEnabled,
             shieldBlockedCount = activeTabBlockedCount,
-            detectedMediaCount = activeTabDetectedMedia.size,
             onSubmitInput = { input ->
                 tabManager.loadInputInActiveTab(input, prefs.searchEngine)
             },
             onReloadOrStop = { tabManager.reloadOrStopActiveTab() },
             onOpenTabSwitcher = { showTabSwitcher = true },
             onOpenMenu = { showMenuSheet = true },
-            onOpenMcpStatus = { showMcpSheet = true },
-            onOpenShieldAndMedia = { showShieldAndMediaSheet = true },
+            onOpenMcpStatus = { currentScreen = ActiveScreen.AI_CONNECTORS },
+            onOpenShieldAndMedia = { showShieldSheet = true },
             onShareCurrentUrl = { urlToShare ->
                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
@@ -610,7 +703,7 @@ fun BrowserScreen(
             .imePadding()
     ) {
         if (prefs.addressBarAtBottom) {
-            // Seamless cyan-sky-blue status bar strip (never black!)
+            // Seamless cyan-sky-blue status bar strip (NEVER black!)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -667,9 +760,16 @@ fun BrowserScreen(
                     isIncognito = activeTab.isIncognito,
                     searchEngine = prefs.searchEngine,
                     shortcuts = speedDialItems,
+                    onSearchEngineChange = { engine -> scope.launch { settings.setSearchEngine(engine) } },
                     onNavigate = { input ->
                         tabManager.loadInputInActiveTab(input, prefs.searchEngine)
                     },
+                    onOpenFavorites = { currentScreen = ActiveScreen.BOOKMARKS },
+                    onOpenHistory = { currentScreen = ActiveScreen.HISTORY },
+                    onOpenDownloads = { currentScreen = ActiveScreen.DOWNLOADS },
+                    onOpenFormRecipes = { showFormRecipesSheet = true },
+                    onOpenPhotoResizer = { currentScreen = ActiveScreen.PHOTO_RESIZER },
+                    onOpenAiConnectors = { currentScreen = ActiveScreen.AI_CONNECTORS },
                     onAddShortcut = { title, url ->
                         scope.launch(Dispatchers.IO) {
                             val normalized = UrlUtils.normalizeInputToUrl(url, prefs.searchEngine)
@@ -692,7 +792,9 @@ fun BrowserScreen(
                     }
                 )
             } else {
-                val activeWebView = remember(activeTab.id, hibernationStats.liveWebViewCount) {
+                // CRITICAL FIX: Key ONLY by activeTab.id so WebView is NEVER detached mid-navigation
+                // (fixes RTPS Bihar child-window / portal navigation drops!)
+                val activeWebView = remember(activeTab.id) {
                     tabManager.getOrCreateWebView(activeTab)
                 }
 
@@ -741,7 +843,7 @@ fun BrowserScreen(
                 )
             }
 
-            // Phase 4A: Subtle non-intrusive "Saved Recipe Found (0 AI Tokens)" chip when URL matches
+            // Subtle non-intrusive "Saved Recipe Found (0 AI Tokens)" chip when URL matches
             if (matchingRecipes.isNotEmpty() && !UrlUtils.isHomeUrl(activeTab.url)) {
                 FilledTonalButton(
                     onClick = { showFormRecipesSheet = true },
@@ -768,35 +870,7 @@ fun BrowserScreen(
                 }
             }
 
-            // Phase 3B: Compact non-intrusive "Video Found" trigger ONLY when downloadable media is detected
-            if (activeTabDetectedMedia.isNotEmpty() && !UrlUtils.isHomeUrl(activeTab.url)) {
-                FilledTonalButton(
-                    onClick = { showShieldAndMediaSheet = true },
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = Color(0xFF0F172A).copy(alpha = 0.92f),
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 10.dp, end = 12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayCircle,
-                        contentDescription = null,
-                        tint = Color(0xFF38BDF8),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Video Found (${activeTabDetectedMedia.size})",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            // Phase 3A: Aggressive Popup Blocked Banner with Allow Once
+            // Aggressive Popup Blocked Banner with Allow Once
             if (blockedPopupUrl != null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -823,7 +897,8 @@ fun BrowserScreen(
                                     tabManager.createNewTab(
                                         url = blockedPopupUrl,
                                         isIncognito = activeTab.isIncognito,
-                                        isDesktopMode = prefs.defaultDesktopMode
+                                        isDesktopMode = prefs.defaultDesktopMode,
+                                        parentTabId = activeTab.id
                                     )
                                     onDismissBlockedPopup()
                                 }
@@ -838,7 +913,7 @@ fun BrowserScreen(
                 }
             }
 
-            // Phase 2: Non-blocking Human-in-the-Loop Pause Card OR Live MCP Overlay
+            // Non-blocking Human-in-the-Loop Pause Card OR Live AI Bridge Overlay
             val activePause = mcpState.humanPause
             if (activePause != null) {
                 HumanStepPauseDialog(
@@ -851,7 +926,7 @@ fun BrowserScreen(
             } else if (mcpState.isSessionActive) {
                 McpLiveOverlay(
                     uiState = mcpState,
-                    onOpenSheet = { showMcpSheet = true },
+                    onOpenSheet = { currentScreen = ActiveScreen.AI_CONNECTORS },
                     onEmergencyStop = { mcpSessionManager.emergencyStop() },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
@@ -863,9 +938,107 @@ fun BrowserScreen(
         }
     }
 
+    // Native WebView Long-Press Link / Image Context Menu
+    val ctxMenu = pendingContextMenu
+    if (ctxMenu != null) {
+        ModalBottomSheet(
+            onDismissRequest = { tabManager.dismissContextMenu() },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .padding(bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = ctxMenu.url,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                HorizontalDivider()
+
+                ContextMenuRow(
+                    icon = Icons.Default.OpenInNew,
+                    label = "Open in new tab",
+                    onClick = {
+                        tabManager.createNewTab(
+                            url = ctxMenu.url,
+                            isIncognito = false,
+                            isDesktopMode = prefs.defaultDesktopMode,
+                            parentTabId = activeTab.id
+                        )
+                        tabManager.dismissContextMenu()
+                    }
+                )
+                ContextMenuRow(
+                    icon = Icons.Default.VisibilityOff,
+                    label = "Open in Incognito tab",
+                    onClick = {
+                        tabManager.createNewTab(
+                            url = ctxMenu.url,
+                            isIncognito = true,
+                            isDesktopMode = prefs.defaultDesktopMode,
+                            parentTabId = activeTab.id
+                        )
+                        tabManager.dismissContextMenu()
+                    }
+                )
+                ContextMenuRow(
+                    icon = Icons.Default.ContentCopy,
+                    label = "Copy link address",
+                    onClick = {
+                        clipboard.setText(AnnotatedString(ctxMenu.url))
+                        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                        tabManager.dismissContextMenu()
+                    }
+                )
+                ContextMenuRow(
+                    icon = Icons.Default.Share,
+                    label = "Share link",
+                    onClick = {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, ctxMenu.url)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Share link"))
+                        tabManager.dismissContextMenu()
+                    }
+                )
+                ContextMenuRow(
+                    icon = Icons.Default.Download,
+                    label = if (ctxMenu.isImage) "Download image" else "Download link",
+                    onClick = {
+                        val ua = tabManager.getActiveWebView()?.settings?.userAgentString
+                            ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/128.0 Mobile Safari/537.36"
+                        val dlRes = downloadController.enqueueDownload(
+                            url = ctxMenu.url,
+                            userAgent = ua,
+                            contentDisposition = null,
+                            mimeType = if (ctxMenu.isImage) "image/*" else null,
+                            isIncognito = activeTab.isIncognito
+                        )
+                        dlRes.onSuccess { file ->
+                            Toast.makeText(context, "Downloading $file", Toast.LENGTH_SHORT).show()
+                        }.onFailure {
+                            Toast.makeText(context, "Unable to download item", Toast.LENGTH_SHORT).show()
+                        }
+                        tabManager.dismissContextMenu()
+                    }
+                )
+            }
+        }
+    }
+
     if (showTabSwitcher) {
         TabSwitcherSheet(
             tabsState = tabsState,
+            recentClosedTabs = recentClosedTabs,
+            defaultGridView = prefs.defaultTabViewGrid,
             onSelectTab = { id -> tabManager.selectTab(id) },
             onCloseTab = { id -> tabManager.closeTab(id) },
             onNewTab = { incognito ->
@@ -892,18 +1065,38 @@ fun BrowserScreen(
                 }
             },
             onCloseAll = { incognitoOnly -> tabManager.closeAllTabs(incognitoOnly) },
+            onAssignTabsToGroup = { tabIds, groupName ->
+                tabManager.assignTabsToGroup(tabIds, groupName)
+                Toast.makeText(context, "Tabs grouped into ${groupName ?: "Ungrouped"}", Toast.LENGTH_SHORT).show()
+            },
+            onReopenRecentTab = { record -> tabManager.reopenRecentTab(record) },
+            onQuickDeleteBrowsingData = { rangeMinutes ->
+                scope.launch(Dispatchers.IO) {
+                    if (rangeMinutes == null) {
+                        database.historyDao().clearAll()
+                    } else {
+                        val cutoff = System.currentTimeMillis() - (rangeMinutes * 60_000L)
+                        database.historyDao().deleteSince(cutoff)
+                    }
+                }
+                if (rangeMinutes == null) {
+                    tabManager.clearAllBrowsingCacheAndCookies()
+                } else {
+                    tabManager.clearCachesOnly()
+                }
+                Toast.makeText(context, "Browsing data cleared", Toast.LENGTH_SHORT).show()
+            },
+            onToggleGridView = { grid -> scope.launch { settings.setDefaultTabViewGrid(grid) } },
             onDismiss = { showTabSwitcher = false }
         )
     }
 
-    if (showShieldAndMediaSheet) {
+    if (showShieldSheet) {
         ShieldAndMediaSheet(
             currentUrl = activeTab.url,
             tabBlockedCount = activeTabBlockedCount,
             adBlockStats = adBlockStats,
-            detectedMedia = activeTabDetectedMedia,
             isRefreshingFilters = isRefreshingFilters,
-            isDownloadingMedia = isDownloadingMedia,
             onToggleGlobalAdBlock = { enabled ->
                 scope.launch { settings.setAdBlockEnabled(enabled) }
                 tabManager.getActiveWebView()?.reload()
@@ -927,27 +1120,7 @@ fun BrowserScreen(
                     }
                 }
             },
-            onDownloadMedia = { media, savePrivate ->
-                if (!isDownloadingMedia) {
-                    isDownloadingMedia = true
-                    val ua = tabManager.getActiveWebView()?.settings?.userAgentString
-                        ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/128.0 Mobile Safari/537.36"
-                    scope.launch {
-                        val outcome = hlsAndVideoDownloader.downloadMedia(
-                            media = media,
-                            userAgent = ua,
-                            saveToPrivateVault = savePrivate
-                        )
-                        isDownloadingMedia = false
-                        Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
-                    }
-                }
-            },
-            onEnterPipMode = {
-                showShieldAndMediaSheet = false
-                onEnterPipMode()
-            },
-            onDismiss = { showShieldAndMediaSheet = false }
+            onDismiss = { showShieldSheet = false }
         )
     }
 
@@ -957,7 +1130,6 @@ fun BrowserScreen(
             isBookmarked = isCurrentBookmarked,
             forceDarkEnabled = prefs.forceDarkWebPages,
             pageZoomPercent = activePageZoom,
-            detectedMediaCount = activeTabDetectedMedia.size,
             onDismiss = { showMenuSheet = false },
             onGoBack = { tabManager.goBackInActiveTab() },
             onGoForward = { tabManager.goForwardInActiveTab() },
@@ -979,7 +1151,7 @@ fun BrowserScreen(
                 }
                 Toast.makeText(
                     context,
-                    if (isCurrentBookmarked) "Bookmark removed" else "Bookmarked",
+                    if (isCurrentBookmarked) "Favorite removed" else "Added to Favorites",
                     Toast.LENGTH_SHORT
                 ).show()
             },
@@ -1083,7 +1255,7 @@ fun BrowserScreen(
             onOpenBookmarks = { currentScreen = ActiveScreen.BOOKMARKS },
             onOpenHistory = { currentScreen = ActiveScreen.HISTORY },
             onOpenDownloads = { currentScreen = ActiveScreen.DOWNLOADS },
-            onOpenShieldAndMedia = { showShieldAndMediaSheet = true },
+            onOpenShieldAndMedia = { showShieldSheet = true },
             onOpenFormRecipes = { showFormRecipesSheet = true },
             onOpenPhotoResizer = { currentScreen = ActiveScreen.PHOTO_RESIZER },
             onOpenPrivacyVault = { currentScreen = ActiveScreen.PRIVACY_VAULT },
@@ -1213,59 +1385,31 @@ fun BrowserScreen(
             }
         )
     }
+}
 
-    if (showMcpSheet) {
-        McpConnectSheet(
-            uiState = mcpState,
-            savedRelayUrl = prefs.mcpRelayUrl,
-            universalDeviceKey = prefs.mcpUniversalKey,
-            customBlockedDomains = prefs.customBlockedDomains,
-            onSaveRelayUrl = { url -> scope.launch { settings.setMcpRelayUrl(url) } },
-            onConnectRelay = { url ->
-                scope.launch {
-                    val deviceKey = settings.ensureMcpUniversalKey()
-                    onRequestNotificationPermission()
-                    mcpSessionManager.connectLiveRelay(url, deviceKey)
-                }
-            },
-            onRegenerateUniversalKey = {
-                scope.launch {
-                    mcpSessionManager.emergencyStop()
-                    settings.regenerateMcpUniversalKey()
-                    Toast.makeText(
-                        context,
-                        "Universal MCP Key reset! Old link permanently revoked.",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            },
-            onEmergencyStop = { mcpSessionManager.emergencyStop() },
-            onCopyFormPrompt = {
-                scope.launch {
-                    val result = mcpSessionManager.buildZeroMcpPromptForActiveTab()
-                    result.onSuccess { promptText ->
-                        clipboard.setText(AnnotatedString(promptText))
-                        Toast.makeText(
-                            context,
-                            "Form Prompt copied! Paste into Claude, ChatGPT, Gemini or Sarvam.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }.onFailure { err ->
-                        Toast.makeText(
-                            context,
-                            err.message ?: "Unable to read form",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                }
-            },
-            onRunZeroMcpJson = { rawJson ->
-                mcpSessionManager.runZeroMcpActionPlan(rawJson)
-            },
-            onUpdateCustomBlockedDomains = { updated ->
-                scope.launch { settings.setCustomBlockedDomains(updated) }
-            },
-            onDismiss = { showMcpSheet = false }
+@Composable
+private fun ContextMenuRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 4.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge
         )
     }
 }

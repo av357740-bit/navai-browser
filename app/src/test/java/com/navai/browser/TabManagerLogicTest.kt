@@ -75,4 +75,34 @@ class TabManagerLogicTest {
         assertFalse(TabStateReducer.shouldRecordHistory(normalTab, true, BrandConfig.HOME_URI))
         assertFalse(TabStateReducer.shouldRecordHistory(normalTab, true, "file:///offline/test.mht"))
     }
+
+    @Test
+    fun closeChildTab_returnsDirectlyToParentTab() {
+        val (s1, parent) = TabStateReducer.createTab(TabsState(), "https://serviceonline.bihar.gov.in", isIncognito = false)
+        val (s2, other) = TabStateReducer.createTab(s1, "https://ssc.gov.in", isIncognito = false)
+        val (s3, child) = TabStateReducer.createTab(
+            state = s2,
+            url = "https://serviceonline.bihar.gov.in/form",
+            isIncognito = false,
+            parentTabId = parent.id
+        )
+        assertEquals(child.id, s3.activeTabId)
+
+        val (afterClose, _, removed) = TabStateReducer.closeTab(s3, child.id)
+        assertTrue(removed)
+        assertEquals(parent.id, afterClose.activeTabId)
+        assertEquals(2, afterClose.tabs.size)
+        assertTrue(afterClose.tabs.any { it.id == other.id })
+    }
+
+    @Test
+    fun assignGroup_groupsNormalTabsAndSkipsIncognito() {
+        val (s1, t1) = TabStateReducer.createTab(TabsState(), "https://serviceonline.bihar.gov.in", isIncognito = false)
+        val (s2, t2) = TabStateReducer.createTab(s1, "https://ssc.gov.in", isIncognito = false)
+        val (s3, incog) = TabStateReducer.createTab(s2, "https://duckduckgo.com", isIncognito = true)
+
+        val grouped = TabStateReducer.assignGroup(s3, setOf(t1.id, t2.id, incog.id), "Govt Forms")
+        assertEquals(2, grouped.tabGroups["Govt Forms"]?.size)
+        assertEquals(null, grouped.incognitoTabs.first().groupName)
+    }
 }

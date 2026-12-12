@@ -1,5 +1,6 @@
 package com.navai.browser.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -23,7 +25,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
@@ -31,12 +35,12 @@ import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +73,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.navai.browser.core.SearchEngine
 import com.navai.browser.core.UrlUtils
 import com.navai.browser.engine.BrowserTab
 import com.navai.browser.ui.theme.NavBarDark
@@ -80,18 +85,21 @@ import com.navai.browser.ui.theme.NavIncognitoBg
 
 /**
  * Direct inline thumb-friendly address/search bar styled in NavAI Cyan-Sky-Blue.
- * Zero popup dialogs: tapping the bar focuses an inline BasicTextField immediately.
- * System status/nav bar padding is applied INSIDE Surface so the status bar seamlessly matches the app bar.
+ * Features:
+ * - Zero popup dialogs: tapping the bar immediately focuses an inline BasicTextField.
+ * - Left-corner clickable Search Engine Switcher dropdown (Google, DuckDuckGo, Brave, Bing, Ecosia, Yahoo, Yandex).
+ * - System status/nav bar padding applied INSIDE Surface so status bar seamlessly matches Cyan-Sky-Blue.
  */
 @Composable
 fun BottomAddressBar(
     tab: BrowserTab,
     tabCount: Int,
     atBottom: Boolean,
+    searchEngine: SearchEngine = SearchEngine.GOOGLE,
+    onSearchEngineChange: (SearchEngine) -> Unit = {},
     mcpActive: Boolean = false,
     adBlockEnabled: Boolean = true,
     shieldBlockedCount: Int = 0,
-    detectedMediaCount: Int = 0,
     onSubmitInput: (String) -> Unit,
     onReloadOrStop: () -> Unit,
     onOpenTabSwitcher: () -> Unit,
@@ -117,12 +125,12 @@ fun BottomAddressBar(
     val accentCyan = if (tab.isIncognito) NavIncognitoAccent else MaterialTheme.colorScheme.primary
 
     var isEditing by remember { mutableStateOf(false) }
+    var showEngineDropdown by remember { mutableStateOf(false) }
     var textFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val clipboardManager = LocalClipboardManager.current
 
-    // Exit inline editing cleanly whenever the user switches tabs or navigates away
     LaunchedEffect(tab.id) {
         isEditing = false
     }
@@ -131,6 +139,11 @@ fun BottomAddressBar(
         if (isEditing) {
             focusRequester.requestFocus()
         }
+    }
+
+    BackHandler(enabled = isEditing) {
+        isEditing = false
+        focusManager.clearFocus()
     }
 
     val isHome = UrlUtils.isHomeUrl(tab.url)
@@ -153,7 +166,6 @@ fun BottomAddressBar(
                 .fillMaxWidth()
                 .then(innerInsetModifier)
         ) {
-            // Ultra-thin 2dp animated loading progress line
             AnimatedVisibility(visible = tab.isLoading && tab.progress in 1..99) {
                 LinearProgressIndicator(
                     progress = { (tab.progress / 100f).coerceIn(0.05f, 1f) },
@@ -172,7 +184,6 @@ fun BottomAddressBar(
                 )
             }
 
-            // Inline Paste / Copy / Share quick strip ONLY when actively editing (above bottom bar)
             if (atBottom) {
                 AnimatedVisibility(visible = isEditing) {
                     InlineClipboardStrip(
@@ -214,7 +225,6 @@ fun BottomAddressBar(
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 if (isEditing) {
-                    // Direct Inline Editing Bar (Full width, ZERO popup!)
                     IconButton(
                         onClick = {
                             isEditing = false
@@ -237,16 +247,20 @@ fun BottomAddressBar(
                             .height(42.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(pillBg)
-                            .padding(horizontal = 10.dp)
+                            .padding(start = 6.dp, end = 8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            tint = accentCyan,
-                            modifier = Modifier.size(18.dp)
+                        // Left-corner clickable Search Engine Switcher right inside search bar
+                        SearchEngineSelectorBadge(
+                            searchEngine = searchEngine,
+                            expanded = showEngineDropdown,
+                            onExpandedChange = { showEngineDropdown = it },
+                            onSelectEngine = { selected ->
+                                showEngineDropdown = false
+                                onSearchEngineChange(selected)
+                            }
                         )
 
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
 
                         Box(
                             contentAlignment = Alignment.CenterStart,
@@ -254,7 +268,7 @@ fun BottomAddressBar(
                         ) {
                             if (textFieldValue.text.isEmpty()) {
                                 Text(
-                                    text = "Search or enter URL…",
+                                    text = "Search ${searchEngine.label} or type URL…",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyMedium,
                                     maxLines = 1,
@@ -321,7 +335,6 @@ fun BottomAddressBar(
                         )
                     }
                 } else {
-                    // Home / Incognito quick icon
                     IconButton(
                         onClick = onGoHome,
                         modifier = Modifier.size(40.dp)
@@ -334,7 +347,6 @@ fun BottomAddressBar(
                         )
                     }
 
-                    // Tappable Address / Domain bar -> immediately enters direct inline typing
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -350,28 +362,35 @@ fun BottomAddressBar(
                                 )
                                 isEditing = true
                             }
-                            .padding(horizontal = 10.dp)
+                            .padding(start = 8.dp, end = 8.dp)
                     ) {
-                        Icon(
-                            imageVector = when {
-                                isHome -> Icons.Default.Public
-                                tab.hasSslError || !isSecure -> Icons.Default.GppMaybe
-                                else -> Icons.Default.Lock
-                            },
-                            contentDescription = if (isSecure) "Secure HTTPS" else "Connection info",
-                            tint = when {
-                                isHome -> accentCyan
-                                tab.hasSslError -> Color(0xFFEF4444)
-                                isSecure -> Color(0xFF10B981)
-                                else -> Color(0xFFF59E0B)
-                            },
-                            modifier = Modifier.size(16.dp)
-                        )
+                        if (isHome) {
+                            SearchEngineSelectorBadge(
+                                searchEngine = searchEngine,
+                                expanded = showEngineDropdown,
+                                onExpandedChange = { showEngineDropdown = it },
+                                onSelectEngine = { selected ->
+                                    showEngineDropdown = false
+                                    onSearchEngineChange(selected)
+                                }
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (tab.hasSslError || !isSecure) Icons.Default.GppMaybe else Icons.Default.Lock,
+                                contentDescription = if (isSecure) "Secure HTTPS" else "Connection info",
+                                tint = when {
+                                    tab.hasSslError -> Color(0xFFEF4444)
+                                    isSecure -> Color(0xFF10B981)
+                                    else -> Color(0xFFF59E0B)
+                                },
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
 
                         Spacer(modifier = Modifier.width(6.dp))
 
                         Text(
-                            text = if (isHome) "Search or enter URL" else UrlUtils.extractDisplayHost(tab.url),
+                            text = if (isHome) "Search or type URL" else UrlUtils.extractDisplayHost(tab.url),
                             color = if (isHome) {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
@@ -383,7 +402,6 @@ fun BottomAddressBar(
                             modifier = Modifier.weight(1f)
                         )
 
-                        // Compact Shield + Media Sniffer trigger inside address bar
                         if (!isHome) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -394,12 +412,8 @@ fun BottomAddressBar(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Shield,
-                                    contentDescription = "NavAI Shield & Media",
-                                    tint = when {
-                                        detectedMediaCount > 0 -> accentCyan
-                                        adBlockEnabled -> Color(0xFF10B981)
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
+                                    contentDescription = "NavAI Privacy Shield",
+                                    tint = if (adBlockEnabled) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 if (shieldBlockedCount > 0) {
@@ -413,7 +427,6 @@ fun BottomAddressBar(
                                 }
                             }
 
-                            // Reload / Stop button inside address container
                             IconButton(
                                 onClick = onReloadOrStop,
                                 modifier = Modifier.size(30.dp)
@@ -428,14 +441,14 @@ fun BottomAddressBar(
                         }
                     }
 
-                    // AI MCP Live Engine Button
+                    // AI Connectors Live Engine Button
                     IconButton(
                         onClick = onOpenMcpStatus,
                         modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = if (mcpActive) "AI MCP Active" else "Connect AI MCP",
+                            contentDescription = if (mcpActive) "AI Connectors Live" else "AI Connectors",
                             tint = if (mcpActive) Color(0xFF10B981) else accentCyan,
                             modifier = Modifier.size(20.dp)
                         )
@@ -475,7 +488,6 @@ fun BottomAddressBar(
                 }
             }
 
-            // Inline Paste / Copy / Share quick strip ONLY when actively editing (below top bar)
             if (!atBottom) {
                 AnimatedVisibility(visible = isEditing) {
                     InlineClipboardStrip(
@@ -511,6 +523,89 @@ fun BottomAddressBar(
                 HorizontalDivider(
                     thickness = 0.5.dp,
                     color = accentCyan.copy(alpha = 0.22f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SearchEngineSelectorBadge(
+    searchEngine: SearchEngine,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSelectEngine: (SearchEngine) -> Unit
+) {
+    Box {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onExpandedChange(true) }
+                .padding(horizontal = 3.dp, vertical = 2.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color(searchEngine.badgeColorHex))
+            ) {
+                Text(
+                    text = searchEngine.shortCode,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = "Switch search engine",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) }
+        ) {
+            SearchEngine.entries.forEach { engine ->
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(engine.badgeColorHex))
+                        ) {
+                            Text(
+                                text = engine.shortCode,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    },
+                    text = {
+                        Text(
+                            text = engine.label,
+                            fontWeight = if (engine == searchEngine) FontWeight.Bold else FontWeight.Normal
+                        )
+                    },
+                    trailingIcon = {
+                        if (engine == searchEngine) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Selected",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    onClick = { onSelectEngine(engine) }
                 )
             }
         }

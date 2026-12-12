@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.security.SecureRandom
+import java.util.UUID
 
 private val Context.browserSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "navai_ui_settings"
@@ -25,14 +26,23 @@ enum class AppThemeMode(val label: String) {
     OLED_DARK("Deep Cyan Dark")
 }
 
-enum class SearchEngine(val label: String, val queryUrlTemplate: String) {
-    GOOGLE("Google", "https://www.google.com/search?q=%s"),
-    DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com/?q=%s"),
-    BING("Bing", "https://www.bing.com/search?q=%s")
+enum class SearchEngine(
+    val label: String,
+    val queryUrlTemplate: String,
+    val shortCode: String,
+    val badgeColorHex: Long
+) {
+    GOOGLE("Google", "https://www.google.com/search?q=%s", "G", 0xFF4285F4),
+    DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com/?q=%s", "D", 0xFFDE5833),
+    BRAVE("Brave", "https://search.brave.com/search?q=%s", "Br", 0xFFFB542B),
+    BING("Microsoft Bing", "https://www.bing.com/search?q=%s", "B", 0xFF008373),
+    ECOSIA("Ecosia", "https://www.ecosia.org/search?q=%s", "E", 0xFF2FA84F),
+    YAHOO("Yahoo", "https://search.yahoo.com/search?p=%s", "Y!", 0xFF6001D2),
+    YANDEX("Yandex", "https://yandex.com/search/?text=%s", "Ya", 0xFFFC3F1D)
 }
 
 /**
- * Non-PII browser UI & behavior preferences only.
+ * Non-PII browser UI, privacy & AI Connector metadata preferences only.
  * STRICT PRIVACY LAW: Never store personal identity, credentials, or form answers here.
  */
 data class BrowserPreferences(
@@ -43,8 +53,16 @@ data class BrowserPreferences(
     val pullToRefreshEnabled: Boolean = true,
     val defaultDesktopMode: Boolean = false,
     val saveHistoryEnabled: Boolean = true,
+    val alwaysUseHttps: Boolean = false,
+    val stopAppRedirects: Boolean = false,
+    val webTextZoomPercent: Int = 100,
+    val defaultTabViewGrid: Boolean = true,
     val mcpRelayUrl: String = "",
     val mcpUniversalKey: String = "",
+    val mcpDeviceId: String = "",
+    val mcpDeviceSecret: String = "",
+    val mcpConnectorsJson: String = "[]",
+    val mcpBridgeEnabled: Boolean = false,
     val customBlockedDomains: Set<String> = emptySet(),
     val adBlockEnabled: Boolean = true,
     val adBlockPausedSites: Set<String> = emptySet(),
@@ -55,7 +73,14 @@ data class BrowserPreferences(
     val otaAutoCheckEnabled: Boolean = true,
     val lastOtaCheckMillis: Long = 0L,
     val maxActiveWebViews: Int = 4
-)
+) {
+    /**
+     * Effective AI Bridge base URL: uses user's Advanced custom URL if set,
+     * otherwise falls back seamlessly to BrandConfig.DEFAULT_MCP_BRIDGE_URL.
+     */
+    val effectiveMcpBridgeUrl: String
+        get() = mcpRelayUrl.trim().ifBlank { BrandConfig.DEFAULT_MCP_BRIDGE_URL }
+}
 
 class BrowserSettings(private val context: Context) {
 
@@ -67,8 +92,16 @@ class BrowserSettings(private val context: Context) {
         val PULL_TO_REFRESH = booleanPreferencesKey("pull_to_refresh_enabled")
         val DEFAULT_DESKTOP = booleanPreferencesKey("default_desktop_mode")
         val SAVE_HISTORY = booleanPreferencesKey("save_history_enabled")
+        val ALWAYS_USE_HTTPS = booleanPreferencesKey("always_use_https")
+        val STOP_APP_REDIRECTS = booleanPreferencesKey("stop_app_redirects")
+        val WEB_TEXT_ZOOM = intPreferencesKey("web_text_zoom_percent")
+        val TAB_VIEW_GRID = booleanPreferencesKey("tab_view_grid")
         val MCP_RELAY_URL = stringPreferencesKey("mcp_relay_url")
         val MCP_UNIVERSAL_KEY = stringPreferencesKey("mcp_universal_key")
+        val MCP_DEVICE_ID = stringPreferencesKey("mcp_device_id")
+        val MCP_DEVICE_SECRET = stringPreferencesKey("mcp_device_secret")
+        val MCP_CONNECTORS_JSON = stringPreferencesKey("mcp_connectors_json")
+        val MCP_BRIDGE_ENABLED = booleanPreferencesKey("mcp_bridge_enabled")
         val CUSTOM_BLOCKED_DOMAINS = stringSetPreferencesKey("custom_blocked_domains")
         val ADBLOCK_ENABLED = booleanPreferencesKey("adblock_enabled")
         val ADBLOCK_PAUSED_SITES = stringSetPreferencesKey("adblock_paused_sites")
@@ -95,8 +128,16 @@ class BrowserSettings(private val context: Context) {
                 pullToRefreshEnabled = prefs[Keys.PULL_TO_REFRESH] ?: true,
                 defaultDesktopMode = prefs[Keys.DEFAULT_DESKTOP] ?: false,
                 saveHistoryEnabled = prefs[Keys.SAVE_HISTORY] ?: true,
+                alwaysUseHttps = prefs[Keys.ALWAYS_USE_HTTPS] ?: false,
+                stopAppRedirects = prefs[Keys.STOP_APP_REDIRECTS] ?: false,
+                webTextZoomPercent = (prefs[Keys.WEB_TEXT_ZOOM] ?: 100).coerceIn(75, 200),
+                defaultTabViewGrid = prefs[Keys.TAB_VIEW_GRID] ?: true,
                 mcpRelayUrl = prefs[Keys.MCP_RELAY_URL].orEmpty(),
                 mcpUniversalKey = prefs[Keys.MCP_UNIVERSAL_KEY].orEmpty(),
+                mcpDeviceId = prefs[Keys.MCP_DEVICE_ID].orEmpty(),
+                mcpDeviceSecret = prefs[Keys.MCP_DEVICE_SECRET].orEmpty(),
+                mcpConnectorsJson = prefs[Keys.MCP_CONNECTORS_JSON] ?: "[]",
+                mcpBridgeEnabled = prefs[Keys.MCP_BRIDGE_ENABLED] ?: false,
                 customBlockedDomains = prefs[Keys.CUSTOM_BLOCKED_DOMAINS].orEmpty(),
                 adBlockEnabled = prefs[Keys.ADBLOCK_ENABLED] ?: true,
                 adBlockPausedSites = prefs[Keys.ADBLOCK_PAUSED_SITES].orEmpty(),
@@ -110,6 +151,29 @@ class BrowserSettings(private val context: Context) {
             )
         }
 
+    /**
+     * Generates a cryptographically random Zero-PII Device ID (16-char base36-safe route)
+     * and Device Secret (48-hex) once per installation so this phone has its own isolated
+     * Cloudflare Durable Object namespace.
+     */
+    suspend fun ensureDeviceIdentity(): Pair<String, String> {
+        val current = context.browserSettingsDataStore.data.first()
+        val existingId = current[Keys.MCP_DEVICE_ID].orEmpty()
+        val existingSecret = current[Keys.MCP_DEVICE_SECRET].orEmpty()
+        if (existingId.length >= 12 && existingSecret.length >= 32) {
+            return existingId to existingSecret
+        }
+        val newDeviceId = existingId.ifBlank {
+            UUID.randomUUID().toString().replace("-", "").take(16).lowercase()
+        }
+        val newSecret = existingSecret.ifBlank { randomHex(24) }
+        context.browserSettingsDataStore.edit {
+            it[Keys.MCP_DEVICE_ID] = newDeviceId
+            it[Keys.MCP_DEVICE_SECRET] = newSecret
+        }
+        return newDeviceId to newSecret
+    }
+
     suspend fun ensureMcpUniversalKey(): String {
         val current = context.browserSettingsDataStore.data.first()[Keys.MCP_UNIVERSAL_KEY].orEmpty()
         if (current.length >= 32) return current
@@ -117,11 +181,23 @@ class BrowserSettings(private val context: Context) {
     }
 
     suspend fun regenerateMcpUniversalKey(): String {
-        val bytes = ByteArray(24)
-        SecureRandom().nextBytes(bytes)
-        val freshKey = bytes.joinToString("") { "%02x".format(it) }
+        val freshKey = randomHex(24)
         context.browserSettingsDataStore.edit { it[Keys.MCP_UNIVERSAL_KEY] = freshKey }
         return freshKey
+    }
+
+    private fun randomHex(byteCount: Int): String {
+        val bytes = ByteArray(byteCount)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    suspend fun saveMcpConnectorsJson(json: String) {
+        context.browserSettingsDataStore.edit { it[Keys.MCP_CONNECTORS_JSON] = json }
+    }
+
+    suspend fun setMcpBridgeEnabled(enabled: Boolean) {
+        context.browserSettingsDataStore.edit { it[Keys.MCP_BRIDGE_ENABLED] = enabled }
     }
 
     suspend fun setThemeMode(mode: AppThemeMode) {
@@ -150,6 +226,22 @@ class BrowserSettings(private val context: Context) {
 
     suspend fun setSaveHistoryEnabled(enabled: Boolean) {
         context.browserSettingsDataStore.edit { it[Keys.SAVE_HISTORY] = enabled }
+    }
+
+    suspend fun setAlwaysUseHttps(enabled: Boolean) {
+        context.browserSettingsDataStore.edit { it[Keys.ALWAYS_USE_HTTPS] = enabled }
+    }
+
+    suspend fun setStopAppRedirects(enabled: Boolean) {
+        context.browserSettingsDataStore.edit { it[Keys.STOP_APP_REDIRECTS] = enabled }
+    }
+
+    suspend fun setWebTextZoomPercent(percent: Int) {
+        context.browserSettingsDataStore.edit { it[Keys.WEB_TEXT_ZOOM] = percent.coerceIn(75, 200) }
+    }
+
+    suspend fun setDefaultTabViewGrid(grid: Boolean) {
+        context.browserSettingsDataStore.edit { it[Keys.TAB_VIEW_GRID] = grid }
     }
 
     suspend fun setMcpRelayUrl(url: String) {

@@ -9,7 +9,7 @@ import android.webkit.WebView
 
 /**
  * Handles loading progress, page titles, fullscreen HTML5 video,
- * real Chromium WebViewTransport multi-window handoff (critical for RTPS Bihar / NIC govt portals),
+ * rock-solid multi-window link & JS window.open() handoff (critical for RTPS Bihar / NIC govt portals),
  * and 100% MANUAL file chooser (<input type="file">) for government portals.
  */
 class NavWebChromeClient(
@@ -23,6 +23,7 @@ class NavWebChromeClient(
         fileChooserParams: FileChooserParams
     ) -> Boolean,
     private val onPopupBlocked: (tabId: String, popupUrl: String?) -> Unit = { _, _ -> },
+    private val onOpenUrlInChildTab: (url: String) -> Unit = {},
     private val onCreateNewTabForWindow: (isDialog: Boolean) -> WebView? = { null },
     private val onCloseWindowCallback: (tabId: String) -> Unit = {}
 ) : WebChromeClient() {
@@ -34,7 +35,7 @@ class NavWebChromeClient(
 
     override fun onReceivedTitle(view: WebView?, title: String?) {
         super.onReceivedTitle(view, title)
-        if (!title.isNullOrBlank()) {
+        if (!title.isNullOrBlank() && title != "about:blank") {
             onTitleChangedCallback(tabId, title)
         }
     }
@@ -53,16 +54,24 @@ class NavWebChromeClient(
             currentHost.endsWith(".ac.in") ||
             currentHost.endsWith(".edu.in") ||
             currentHost.endsWith(".org.in")
-        val hitUrl = view?.hitTestResult?.extra
+        val hitUrl = view?.hitTestResult?.extra?.trim()
 
         if (!isUserGesture && !isTrustedIndianPortal) {
-            // Block aggressive script-triggered ad popups and offer Allow Once banner
             onPopupBlocked(tabId, hitUrl)
             return false
         }
 
-        // Official Chromium WebViewTransport handoff: preserves JS window.open(), POST body,
-        // Referer, and NIC/RTPS JSESSIONID cookies across tabs (fixes RTPS Bihar Jati/Awasiya/Aay).
+        // Fast, zero-stall path for standard <a target="_blank" href="https://..."> links:
+        // opens directly in a real child tab with parentTabId linked (never stalls on about:blank!)
+        if (!isDialog && !hitUrl.isNullOrBlank() &&
+            (hitUrl.startsWith("http://", ignoreCase = true) || hitUrl.startsWith("https://", ignoreCase = true))
+        ) {
+            onOpenUrlInChildTab(hitUrl)
+            return false
+        }
+
+        // Official Chromium WebViewTransport handoff for JS onclick="window.open(...)" & POST target="_blank"
+        // Preserves Referer, window.opener, POST body, and NIC/RTPS JSESSIONID cookies across tabs.
         val transport = resultMsg?.obj as? WebView.WebViewTransport
         if (transport != null) {
             val targetWebView = onCreateNewTabForWindow(isDialog)
@@ -73,7 +82,9 @@ class NavWebChromeClient(
             }
         }
 
-        if (!hitUrl.isNullOrBlank() && (hitUrl.startsWith("http://") || hitUrl.startsWith("https://"))) {
+        if (!hitUrl.isNullOrBlank() &&
+            (hitUrl.startsWith("http://", ignoreCase = true) || hitUrl.startsWith("https://", ignoreCase = true))
+        ) {
             view.loadUrl(hitUrl)
             return false
         }

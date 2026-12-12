@@ -129,12 +129,12 @@ fun McpConnectSheet(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Universal AI MCP Engine",
+                        text = "AI Connectors & Live Bridge",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "1 Permanent Link • Zero-PII • Manual File Upload & Submit Shield",
+                        text = "Permanent MCP · Sarvam Custom API · Zero-PII",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -148,7 +148,7 @@ fun McpConnectSheet(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("Universal Live MCP") }
+                    text = { Text("Live AI Bridge") }
                 )
                 Tab(
                     selected = selectedTab == 1,
@@ -185,20 +185,10 @@ fun McpConnectSheet(
             }
 
             if (selectedTab == 0) {
-                // TAB 1: UNIVERSAL PERMANENT LIVE MCP LINK (SAVE ONCE IN CLAUDE / CHATGPT / CURSOR)
                 Text(
-                    text = "Save your 1 Permanent Universal MCP Link once in Claude, ChatGPT, or Cursor. Tap 'Turn Live Bridge ON' anytime for real-time form automation; when OFF, your browser is 100% locked.",
+                    text = "Manage permanent AI Connectors for Sarvam AI, ChatGPT, Claude, Gemini & Cursor from the main AI Connectors screen.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                OutlinedTextField(
-                    value = relayUrlInput,
-                    onValueChange = { relayUrlInput = it },
-                    label = { Text("Your Free Cloudflare / Node Relay URL") },
-                    placeholder = { Text(BrandConfig.DEFAULT_MCP_RELAY_HINT) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
                 )
 
                 Row(

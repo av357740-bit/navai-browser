@@ -39,6 +39,9 @@ interface BookmarkDao {
     @Query("DELETE FROM bookmarks WHERE url = :url")
     suspend fun deleteByUrl(url: String)
 
+    @Query("DELETE FROM bookmarks WHERE isPrivate = 0")
+    suspend fun clearPublic()
+
     @Query("DELETE FROM bookmarks WHERE isPrivate = 1")
     suspend fun clearPrivate()
 }
@@ -77,6 +80,9 @@ interface HistoryDao {
 
     @Delete
     suspend fun delete(item: HistoryEntity)
+
+    @Query("DELETE FROM history WHERE visitedAt >= :cutoffMillis")
+    suspend fun deleteSince(cutoffMillis: Long)
 
     @Query("DELETE FROM history")
     suspend fun clearAll()
