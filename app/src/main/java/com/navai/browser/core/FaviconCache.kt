@@ -22,7 +22,7 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Two-tier (RAM LruCache + disk cacheDir/favicons/*.png) Favicon Engine for NavAI Browser.
+ * Two-tier (RAM LruCache + disk cacheDir/favicons/<hash>.png) Favicon Engine for NavAI Browser.
  * - Immediately stores live icons captured from Chromium's WebChromeClient.onReceivedIcon().
  * - Automatically fetches & caches favicons for both default Speed Dial sites AND user-added custom shortcuts.
  */
