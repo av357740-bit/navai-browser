@@ -203,6 +203,14 @@ fun BrowserScreen(
     }
 
     val speedDialItems by database.speedDialDao().observeAll().collectAsState(initial = emptyList())
+
+    // Warm DNS/host connections for active search engine & top Speed Dial sites for faster initial clicks
+    LaunchedEffect(prefs.searchEngine, speedDialItems.size) {
+        tabManager.warmUpPreconnectHosts(
+            searchEngine = prefs.searchEngine,
+            extraUrls = speedDialItems.take(6).map { it.url }
+        )
+    }
     val publicBookmarks by database.bookmarkDao().observePublic().collectAsState(initial = emptyList())
     val privateBookmarks by database.bookmarkDao().observePrivate().collectAsState(initial = emptyList())
     val historyItems by database.historyDao().observeRecent().collectAsState(initial = emptyList())
@@ -766,7 +774,8 @@ fun BrowserScreen(
                 }
                 context.startActivity(Intent.createChooser(shareIntent, "Share link"))
             },
-            onGoHome = { tabManager.loadUrlInTab(activeTab.id, BrandConfig.HOME_URI) }
+            onGoHome = { tabManager.loadUrlInTab(activeTab.id, BrandConfig.HOME_URI) },
+            onSwipeSwitchTab = { delta -> tabManager.switchToAdjacentTab(delta) }
         )
     }
 
@@ -919,10 +928,17 @@ fun BrowserScreen(
                         if (swipeLayout.childCount == 0 || swipeLayout.getChildAt(0) !== activeWebView) {
                             swipeLayout.removeAllViews()
                             (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
+                            activeWebView.layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                             swipeLayout.addView(activeWebView)
                         }
+                        activeWebView.visibility = View.VISIBLE
                         activeWebView.onResume()
                         activeWebView.resumeTimers()
+                        activeWebView.requestLayout()
+                        activeWebView.invalidate()
                     },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -1049,19 +1065,12 @@ fun BrowserScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(12.dp)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                        ) {
-                            Text(
-                                text = UrlUtils.extractDisplayHost(ctxMenu.url).take(1).uppercase().ifBlank { "W" },
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                        SiteFavicon(
+                            url = ctxMenu.url,
+                            label = ctxMenu.linkText.ifBlank { ctxMenu.linkLabel },
+                            size = 36.dp,
+                            cornerRadius = 18.dp
+                        )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -1439,9 +1448,8 @@ fun BrowserScreen(
                 HorizontalDivider()
                 val previewWebView = remember(previewUrl) {
                     WebView(context).apply {
-                        val previewSettings = this.settings
-                        previewSettings.javaScriptEnabled = true
-                        previewSettings.domStorageEnabled = true
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
                         webViewClient = WebViewClient()
                         loadUrl(previewUrl)
                     }

@@ -1,21 +1,28 @@
 package com.navai.browser.engine
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
 import android.view.View
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import com.navai.browser.core.UrlUtils
 
 /**
- * Handles loading progress, page titles, fullscreen HTML5 video,
- * rock-solid multi-window link & JS window.open() handoff (critical for RTPS Bihar / NIC govt portals),
+ * Handles loading progress, page titles, live favicons, fullscreen HTML5 video,
+ * rock-solid multi-window link & JS window.open() handoff (Search results + RTPS Bihar / NIC govt portals),
  * and 100% MANUAL file chooser (<input type="file">) for government portals.
  */
 class NavWebChromeClient(
     private val tabId: String,
     private val onProgressChangedCallback: (tabId: String, progress: Int) -> Unit,
     private val onTitleChangedCallback: (tabId: String, title: String) -> Unit,
+    private val onIconReceivedCallback: (tabId: String, pageUrl: String?, icon: Bitmap?) -> Unit = { _, _, _ -> },
+    private val lastTappedHrefProvider: (tabId: String) -> String? = { null },
     private val onShowCustomVideoView: (view: View, callback: CustomViewCallback) -> Unit,
     private val onHideCustomVideoView: () -> Unit,
     private val onLaunchManualFileChooser: (
@@ -24,7 +31,8 @@ class NavWebChromeClient(
     ) -> Boolean,
     private val onPopupBlocked: (tabId: String, popupUrl: String?) -> Unit = { _, _ -> },
     private val onOpenUrlInChildTab: (url: String) -> Unit = {},
-    private val onCreateNewTabForWindow: (isDialog: Boolean) -> WebView? = { null },
+    private val onCreateNewTabForWindow: (isDialog: Boolean, fallbackUrl: String?) -> WebView? = { _, _ -> null },
+    private val onFocusNodeHrefResolved: (targetWebView: WebView, resolvedUrl: String) -> Unit = { _, _ -> },
     private val onCloseWindowCallback: (tabId: String) -> Unit = {}
 ) : WebChromeClient() {
 
@@ -37,6 +45,13 @@ class NavWebChromeClient(
         super.onReceivedTitle(view, title)
         if (!title.isNullOrBlank() && title != "about:blank") {
             onTitleChangedCallback(tabId, title)
+        }
+    }
+
+    override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
+        super.onReceivedIcon(view, icon)
+        if (icon != null && !icon.isRecycled) {
+            onIconReceivedCallback(tabId, view?.url, icon)
         }
     }
 
@@ -54,44 +69,68 @@ class NavWebChromeClient(
             currentHost.endsWith(".ac.in") ||
             currentHost.endsWith(".edu.in") ||
             currentHost.endsWith(".org.in")
-        val hitUrl = view?.hitTestResult?.extra?.trim()
-        val looksLikeAdPopup = !hitUrl.isNullOrBlank() && AD_POPUP_REGEX.containsMatchIn(hitUrl)
+        val rawHitUrl = view?.hitTestResult?.extra?.trim().orEmpty()
+        val rawTappedUrl = lastTappedHrefProvider(tabId)?.trim().orEmpty()
+        val candidateUrl = (if (rawHitUrl.isNotBlank()) rawHitUrl else rawTappedUrl)
+            .let { if (it.isNotBlank()) UrlUtils.unwrapSearchRedirectUrl(it) else "" }
+        val looksLikeAdPopup = candidateUrl.isNotBlank() && AD_POPUP_REGEX.containsMatchIn(candidateUrl)
 
         // Block unsolicited popup dialogs and obvious background ad popunders,
         // while allowing user-initiated or modern async SPA navigation clicks cleanly.
         if (looksLikeAdPopup || (isDialog && !isUserGesture && !isTrustedPortal)) {
-            onPopupBlocked(tabId, hitUrl)
+            onPopupBlocked(tabId, candidateUrl.ifBlank { null })
             return false
         }
 
-        // Fast, zero-stall path for standard <a target="_blank" href="https://..."> links:
+        val isHttpCandidate = candidateUrl.startsWith("http://", ignoreCase = true) ||
+            candidateUrl.startsWith("https://", ignoreCase = true)
+        val isSearchEnginePage = currentHost.contains("google.") ||
+            currentHost.contains("bing.") ||
+            currentHost.contains("duckduckgo.") ||
+            currentHost.contains("brave.") ||
+            currentHost.contains("ecosia.") ||
+            currentHost.contains("yahoo.") ||
+            currentHost.contains("yandex.")
+
+        // Fast, zero-stall path for search result links & standard <a target="_blank" href="https://...">:
         // opens directly in a real child tab with parentTabId linked (never stalls on about:blank!)
-        if (!isDialog && !hitUrl.isNullOrBlank() &&
-            (hitUrl.startsWith("http://", ignoreCase = true) || hitUrl.startsWith("https://", ignoreCase = true))
-        ) {
-            onOpenUrlInChildTab(hitUrl)
+        if (!isDialog && isHttpCandidate && (rawHitUrl.isNotBlank() || isSearchEnginePage)) {
+            onOpenUrlInChildTab(candidateUrl)
             return false
         }
 
         // Official Chromium WebViewTransport handoff for JS onclick="window.open(...)" & POST target="_blank"
-        // Preserves Referer, window.opener, POST body, and NIC/RTPS JSESSIONID cookies across tabs.
+        // Includes fallbackUrl + requestFocusNodeHref async DOM rescue so stalled blank popups never hang on about:blank.
         val transport = resultMsg?.obj as? WebView.WebViewTransport
         if (transport != null) {
-            val targetWebView = onCreateNewTabForWindow(isDialog)
+            val targetWebView = onCreateNewTabForWindow(isDialog, candidateUrl.takeIf { isHttpCandidate })
             if (targetWebView != null) {
+                if (!isHttpCandidate && view != null) {
+                    val focusHandler = Handler(Looper.getMainLooper()) { msg ->
+                        val focusedUrl = msg.data?.getString("url")?.trim().orEmpty()
+                        val unwrapped = if (focusedUrl.isNotBlank()) {
+                            UrlUtils.unwrapSearchRedirectUrl(focusedUrl)
+                        } else ""
+                        if (unwrapped.startsWith("http://", ignoreCase = true) ||
+                            unwrapped.startsWith("https://", ignoreCase = true)
+                        ) {
+                            onFocusNodeHrefResolved(targetWebView, unwrapped)
+                        }
+                        true
+                    }
+                    runCatching { view.requestFocusNodeHref(Message.obtain(focusHandler)) }
+                }
                 transport.webView = targetWebView
                 resultMsg.sendToTarget()
                 return true
             }
         }
 
-        if (!hitUrl.isNullOrBlank() &&
-            (hitUrl.startsWith("http://", ignoreCase = true) || hitUrl.startsWith("https://", ignoreCase = true))
-        ) {
-            view.loadUrl(hitUrl)
+        if (isHttpCandidate && view != null) {
+            view.loadUrl(candidateUrl)
             return false
         }
-        onPopupBlocked(tabId, hitUrl)
+        onPopupBlocked(tabId, candidateUrl.ifBlank { null })
         return false
     }
 

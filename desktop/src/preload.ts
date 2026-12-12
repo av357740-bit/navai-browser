@@ -14,7 +14,15 @@ const navaiDesktopApi = {
   setOverlayMode: (isOverlayOpen: boolean) => ipcRenderer.invoke('navai:set-overlay-mode', isOverlayOpen),
   toggleBookmark: () => ipcRenderer.invoke('navai:toggle-bookmark'),
   deleteBookmark: (id: string) => ipcRenderer.invoke('navai:delete-bookmark', id),
+  addSpeedDial: (payload: { title: string; url: string }) => ipcRenderer.invoke('navai:add-speed-dial', payload),
+  updateSpeedDial: (payload: { id: string; title: string; url: string }) =>
+    ipcRenderer.invoke('navai:update-speed-dial', payload),
+  deleteSpeedDial: (id: string) => ipcRenderer.invoke('navai:delete-speed-dial', id),
   clearHistory: () => ipcRenderer.invoke('navai:clear-history'),
+  updateSettings: (payload: Record<string, unknown>) => ipcRenderer.invoke('navai:update-settings', payload),
+  clearBrowsingData: (scope: 'history' | 'cookies' | 'cache' | 'all') =>
+    ipcRenderer.invoke('navai:clear-browsing-data', scope),
+  exportBookmarks: () => ipcRenderer.invoke('navai:export-bookmarks'),
   openDownload: (savePath: string) => ipcRenderer.invoke('navai:open-download', savePath),
   toggleAdBlock: () => ipcRenderer.invoke('navai:toggle-adblock'),
   findInPage: (payload: { visible: boolean; query?: string; forward?: boolean }) =>

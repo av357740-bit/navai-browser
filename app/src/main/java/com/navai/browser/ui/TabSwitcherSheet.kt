@@ -482,7 +482,12 @@ fun TabSwitcherSheet(
                                     }
                                     .padding(vertical = 6.dp, horizontal = 4.dp)
                             ) {
-                                Icon(Icons.Default.History, contentDescription = null, tint = accentCyan, modifier = Modifier.size(18.dp))
+                                SiteFavicon(
+                                    url = rec.url,
+                                    label = rec.title,
+                                    size = 24.dp,
+                                    cornerRadius = 7.dp
+                                )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(rec.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, fontSize = 13.sp)
@@ -650,12 +655,19 @@ private fun TabCardItem(
                         tint = if (isSelected) MaterialTheme.colorScheme.primary else textColor.copy(alpha = 0.6f),
                         modifier = Modifier.size(18.dp)
                     )
-                } else {
+                } else if (tab.isIncognito || UrlUtils.isHomeUrl(tab.url)) {
                     Icon(
                         imageVector = if (tab.isIncognito) Icons.Default.VisibilityOff else Icons.Default.Public,
                         contentDescription = null,
                         tint = if (tab.isIncognito) NavIncognitoAccent else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    SiteFavicon(
+                        url = tab.url,
+                        label = tab.title,
+                        size = 20.dp,
+                        cornerRadius = 6.dp
                     )
                 }
                 Spacer(modifier = Modifier.width(6.dp))

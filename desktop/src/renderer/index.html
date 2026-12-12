@@ -36,8 +36,9 @@
 
         <button id="btn-adblock" class="secondary-btn" title="Toggle Offline AdBlock">Shield: 0</button>
         <button id="btn-find" class="icon-btn" title="Find in Page (Ctrl+F)">&#128269;</button>
-        <button id="btn-library" class="secondary-btn" title="Bookmarks, History & Downloads">Library</button>
-        <button id="btn-settings" class="settings-btn" title="Settings & AI Automation">AI Automation</button>
+        <button id="btn-library" class="secondary-btn" title="Bookmarks, History &amp; Downloads">Library</button>
+        <button id="btn-ai-automation" class="settings-btn" title="AI Automation &amp; Live Bridge">AI Automation</button>
+        <button id="btn-settings" class="icon-btn" title="Browser Settings">&#9881;</button>
       </div>
 
       <div id="find-bar" class="find-bar hidden">
@@ -71,11 +72,82 @@
           <input id="home-search-input" type="text" placeholder="Search securely or enter URL..." />
           <button id="btn-home-go" class="primary-btn">Go</button>
         </div>
-        <div class="quick-links-grid">
-          <button class="quick-tile" data-url="https://serviceonline.bihar.gov.in/">RTPS Bihar</button>
-          <button class="quick-tile" data-url="https://scholarships.gov.in/">NSP Portal</button>
-          <button class="quick-tile" data-url="https://ssc.gov.in/">SSC Portal</button>
-          <button class="quick-tile" data-url="https://en.wikipedia.org/">Wikipedia</button>
+        <div id="quick-links-grid" class="quick-links-grid"></div>
+      </section>
+
+      <!-- Add / Edit Speed Dial Site Modal -->
+      <section id="speed-dial-modal" class="overlay-backdrop hidden">
+        <div class="panel-card custom-api-card">
+          <div class="panel-head">
+            <div>
+              <h2 id="speed-dial-modal-title">Add Speed Dial Bookmark</h2>
+              <p class="panel-sub">Shows real website icon automatically on Start Page</p>
+            </div>
+            <button id="btn-close-speed-dial" class="icon-btn">&times;</button>
+          </div>
+          <div class="form-stack">
+            <div>
+              <p class="cred-label" style="margin-bottom:6px;">Popular Quick-Pin Sites</p>
+              <div id="sd-popular-chips" class="preset-pills"></div>
+            </div>
+            <label>Site Name <input id="sd-title-input" type="text" placeholder="e.g. Wikipedia or Bihar Board" /></label>
+            <label>Website URL <input id="sd-url-input" type="text" placeholder="https://en.wikipedia.org" /></label>
+            <p id="sd-error" class="error-line hidden"></p>
+          </div>
+          <div class="modal-footer">
+            <button id="btn-cancel-speed-dial" class="secondary-btn">Cancel</button>
+            <button id="btn-save-speed-dial" class="primary-btn">Save Shortcut</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Desktop Browser Settings Modal -->
+      <section id="settings-modal" class="overlay-backdrop hidden">
+        <div class="panel-card custom-api-card">
+          <div class="panel-head">
+            <div>
+              <h2>Browser Settings</h2>
+              <p class="panel-sub">NavAI Desktop v1.3.0 · Powered by Pravej Ahmad · Zero-PII</p>
+            </div>
+            <button id="btn-close-settings" class="icon-btn">&times;</button>
+          </div>
+          <div class="form-stack">
+            <label>Default Search Engine
+              <select id="settings-search-engine">
+                <option value="google">Google</option>
+                <option value="duckduckgo">DuckDuckGo</option>
+                <option value="brave">Brave Search</option>
+                <option value="bing">Microsoft Bing</option>
+                <option value="ecosia">Ecosia</option>
+                <option value="yahoo">Yahoo</option>
+                <option value="yandex">Yandex</option>
+              </select>
+            </label>
+            <label class="checkbox-row"><input id="settings-always-https" type="checkbox" checked /> Always Use HTTPS (auto-upgrade insecure links)</label>
+            <label class="checkbox-row"><input id="settings-stop-redirects" type="checkbox" checked /> Stop App Redirects (block intent:// &amp; app prompts)</label>
+            <label class="checkbox-row"><input id="settings-adblock" type="checkbox" checked /> Offline AdBlock &amp; Tracker Shield</label>
+            <label class="checkbox-row"><input id="settings-save-history" type="checkbox" checked /> Save Browsing History locally</label>
+            <label>Custom Cloudflare Bridge URL
+              <div class="bridge-row">
+                <input id="settings-bridge-url" type="text" placeholder="https://navai-mcp-bridge.workers.dev" />
+                <button id="btn-save-bridge-url" class="secondary-btn">Save URL</button>
+              </div>
+            </label>
+            <div class="bridge-box">
+              <span class="cred-label">Clear Browsing Data (This PC)</span>
+              <div class="preset-pills">
+                <button id="btn-clear-history" class="secondary-btn">Clear History</button>
+                <button id="btn-clear-cookies" class="secondary-btn">Clear Cookies</button>
+                <button id="btn-clear-cache" class="secondary-btn">Clear Cache</button>
+                <button id="btn-clear-all-data" class="danger-btn">Clear All Data</button>
+              </div>
+            </div>
+            <p id="settings-feedback" class="feedback-line"></p>
+          </div>
+          <div class="modal-footer">
+            <button id="btn-settings-open-ai" class="secondary-btn">Open AI Automation</button>
+            <button id="btn-done-settings" class="primary-btn">Done</button>
+          </div>
         </div>
       </section>
 

@@ -334,25 +334,123 @@ body {
 
 .quick-links-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(120px, 1fr));
+  grid-template-columns: repeat(4, minmax(130px, 1fr));
   gap: 12px;
   width: 100%;
 }
 
+.quick-tile-wrap {
+  position: relative;
+}
+
 .quick-tile {
-  padding: 14px;
-  border-radius: 12px;
+  width: 100%;
+  padding: 12px;
+  border-radius: 14px;
   border: 1px solid #cbd5e1;
   background: #ffffff;
   color: #0f172a;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
 }
 
 .quick-tile:hover {
   border-color: #0284c7;
   color: #0284c7;
+}
+
+.quick-tile-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.quick-tile-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-tile-host {
+  font-size: 10.5px;
+  font-family: 'JetBrains Mono', monospace;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-tile-del,
+.quick-tile-edit {
+  position: absolute;
+  top: -6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: none;
+  color: #ffffff;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.quick-tile-del {
+  right: -6px;
+  background: #0f172a;
+}
+
+.quick-tile-edit {
+  right: 18px;
+  background: #0284c7;
+}
+
+.quick-tile-wrap:hover .quick-tile-del,
+.quick-tile-wrap:hover .quick-tile-edit {
+  opacity: 1;
+}
+
+.quick-tile-add {
+  border-style: dashed;
+  justify-content: center;
+  color: #475569;
+}
+
+.quick-add-plus {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+}
+
+.site-favicon-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  font-size: 11px;
+  font-weight: 700;
+  overflow: hidden;
+}
+
+.site-favicon-wrap img {
+  object-fit: contain;
 }
 
 .primary-btn {

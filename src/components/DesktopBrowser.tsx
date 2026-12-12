@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Bookmark,
   ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Download,
@@ -16,6 +17,7 @@ import {
   Lock,
   Monitor,
   MousePointer2,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -37,6 +39,7 @@ import {
   SearchEngineId,
   extractDisplayHost,
   isHomeUrl,
+  unwrapSearchRedirectUrl,
 } from '../core/urlUtils';
 import { BrowserTab, HistoryItem, TabsState } from '../core/tabManager';
 import {
@@ -52,6 +55,7 @@ import {
   splitConnectorsByLiveState,
 } from '../core/aiAutomation';
 import { SearchEngineLogo } from './SearchEngineIcons';
+import { SiteFavicon } from './SiteFavicon';
 import { AiAutomationHub } from './AiAutomationHub';
 import { RtpsFormState, RtpsInteractiveForm, WebMcpState } from './McpConnectModal';
 import { BrowserPrefsState } from './InteractiveBrowser';
@@ -82,9 +86,13 @@ interface DesktopBrowserProps {
   onCloseTab: (tabId: string) => void;
   onChangeSearchEngine: (engine: SearchEngineId) => void;
   onToggleBookmark: () => void;
+  onAddSpeedDial?: (title: string, url: string) => void;
+  onUpdateSpeedDial?: (item: SpeedDialItem) => void;
+  onDeleteSpeedDial?: (id: string) => void;
   onDeleteBookmark: (id: string) => void;
   onDeleteHistoryItem: (id: string) => void;
   onClearAllBrowsingData: () => void;
+  onClearSpecificData?: (scope: 'history' | 'cache' | 'cookies' | 'all') => void;
   onTriggerDownload: (fileName: string, url: string) => void;
   onDeleteDownload: (id: string) => void;
   onSaveOfflineMhtml: () => void;
@@ -100,6 +108,17 @@ interface DesktopBrowserProps {
   onRemoveBlockedDomain: (domain: string) => void;
   onNotify: (msg: string) => void;
 }
+
+const POPULAR_DESKTOP_QUICK_PINS = [
+  { title: 'Google', url: 'https://www.google.com' },
+  { title: 'Wikipedia', url: 'https://en.wikipedia.org' },
+  { title: 'RTPS Bihar', url: 'https://serviceonline.bihar.gov.in' },
+  { title: 'SSC Portal', url: 'https://ssc.gov.in' },
+  { title: 'DigiLocker', url: 'https://www.digilocker.gov.in' },
+  { title: 'Sarvam AI', url: 'https://www.sarvam.ai' },
+  { title: 'ChatGPT', url: 'https://chatgpt.com' },
+  { title: 'GitHub', url: 'https://github.com' },
+] as const;
 
 type DesktopDrawer = 'none' | 'library' | 'settings';
 type LibraryTab = 'bookmarks' | 'history' | 'downloads' | 'saved';
@@ -130,9 +149,13 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
   onCloseTab,
   onChangeSearchEngine,
   onToggleBookmark,
+  onAddSpeedDial,
+  onUpdateSpeedDial,
+  onDeleteSpeedDial,
   onDeleteBookmark,
   onDeleteHistoryItem,
   onClearAllBrowsingData,
+  onClearSpecificData,
   onTriggerDownload,
   onDeleteDownload,
   onSaveOfflineMhtml,
@@ -158,6 +181,12 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('bookmarks');
   const [showFindBar, setShowFindBar] = useState(false);
   const [findQuery, setFindQuery] = useState('');
+  const [findIndex, setFindIndex] = useState(0);
+  const [speedDialEditor, setSpeedDialEditor] = useState<
+    { mode: 'add' } | { mode: 'edit'; item: SpeedDialItem } | null
+  >(null);
+  const [sdTitleDraft, setSdTitleDraft] = useState('');
+  const [sdUrlDraft, setSdUrlDraft] = useState('https://');
   const [contextLink, setContextLink] = useState<{
     title: string;
     url: string;
@@ -198,6 +227,7 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
     const corpus = [
       portal.heading,
       portal.subheading,
+      ...(portal.searchResults || []).map((r) => `${r.title} ${r.displayUrl} ${r.snippet}`),
       ...portal.sections.map((s) => `${s.title} ${s.body}`),
     ]
       .join(' ')
@@ -213,25 +243,44 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
     return count;
   }, [findQuery, portal]);
 
-  // Keyboard shortcuts (Ctrl+F for Find-in-Page, Esc to close popups/drawers)
+  // Keyboard shortcuts (Ctrl+F, Ctrl+D, Ctrl+H, Ctrl+J, Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === 'f') {
         e.preventDefault();
         setShowFindBar(true);
         window.setTimeout(() => findInputRef.current?.focus(), 20);
+      } else if (mod && key === 'd') {
+        e.preventDefault();
+        if (!isHome) onToggleBookmark();
+      } else if (mod && key === 'h') {
+        e.preventDefault();
+        setLibraryTab('history');
+        setActiveDrawer('library');
+      } else if (mod && key === 'j') {
+        e.preventDefault();
+        setLibraryTab('downloads');
+        setActiveDrawer('library');
       } else if (e.key === 'Escape') {
         setShowFindBar(false);
         setShowQuickAiPopup(false);
         setShowEngineDropdown(false);
         setContextLink(null);
         setPreviewUrl(null);
+        setSpeedDialEditor(null);
         setActiveDrawer('none');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [isHome, onToggleBookmark]);
+
+  // Reset Find-in-Page bar on tab or URL change
+  useEffect(() => {
+    setFindIndex(0);
+  }, [activeTab.id, activeTab.url, findQuery]);
 
   // Track active AI target element for smooth animated Cyan Cursor Arrow
   useEffect(() => {
@@ -258,24 +307,37 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
     };
   }, [mcp.activeFieldId, mcp.humanPause?.fieldId, activeTab.url, showAutomationPanel]);
 
+  const highlightCounter = { current: 0 };
+  const activeHighlightIndex = findMatchCount > 0 ? findIndex % findMatchCount : -1;
+
   const highlightText = (text: string) => {
     const q = findQuery.trim();
     if (!showFindBar || !q) return text;
     const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const parts = text.split(new RegExp(`(${escaped})`, 'gi'));
-    return parts.map((part, idx) =>
-      part.toLowerCase() === q.toLowerCase() ? (
-        <mark key={idx} className="bg-amber-300 text-slate-900 rounded px-0.5">
-          {part}
-        </mark>
-      ) : (
-        part
-      )
-    );
+    return parts.map((part, idx) => {
+      if (part.toLowerCase() === q.toLowerCase()) {
+        const occ = highlightCounter.current++;
+        const isCurrent = occ === activeHighlightIndex;
+        return (
+          <mark
+            key={idx}
+            className={
+              isCurrent
+                ? 'bg-amber-400 text-slate-950 ring-2 ring-cyan-500 rounded px-0.5 font-semibold'
+                : 'bg-amber-200 text-slate-900 rounded px-0.5'
+            }
+          >
+            {part}
+          </mark>
+        );
+      }
+      return part;
+    });
   };
 
   const submitUrl = (raw: string) => {
-    const clean = raw.trim();
+    const clean = unwrapSearchRedirectUrl(raw.trim());
     if (!clean) return;
     setShowAutomationPanel(false);
     setShowQuickAiPopup(false);
@@ -294,7 +356,7 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
         // Fallback to clipboard copy if share sheet dismissed or blocked
       }
     }
-    navigator.clipboard?.writeText(url);
+    navigator.clipboard?.writeText(url)?.catch?.(() => {});
     onNotify('Share link copied to clipboard');
   };
 
@@ -345,10 +407,15 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
                     onSelectTab(tab.id);
                     setShowAutomationPanel(false);
                   }}
-                  className="flex-1 min-w-0 text-left text-xs truncate"
+                  className="flex-1 min-w-0 text-left text-xs truncate flex items-center gap-1.5"
                 >
-                  {tab.isIncognito ? 'Private · ' : ''}
-                  {tab.title}
+                  {!isHomeUrl(tab.url) && (
+                    <SiteFavicon url={tab.url} label={tab.title} size={16} roundedClass="rounded" />
+                  )}
+                  <span className="truncate">
+                    {tab.isIncognito ? 'Private · ' : ''}
+                    {tab.title}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -611,19 +678,45 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
             type="text"
             aria-label="Find in desktop page"
             value={findQuery}
-            onChange={(e) => setFindQuery(e.target.value)}
+            onChange={(e) => {
+              setFindQuery(e.target.value);
+              setFindIndex(0);
+            }}
             placeholder="Find text on current page…"
             className="flex-1 bg-white dark:bg-[#0F172A] h-7 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 outline-none text-xs"
           />
-          <span data-testid="pc-find-count" className="text-[11px] font-mono text-slate-500 shrink-0">
-            {findQuery.trim() ? `${findMatchCount} matches` : '0 matches'}
+          <span data-testid="pc-find-count" className="text-[11px] font-mono text-slate-500 shrink-0 tabular-nums">
+            {findQuery.trim() && findMatchCount > 0
+              ? `${(findIndex % findMatchCount) + 1}/${findMatchCount}`
+              : '0/0'}
           </span>
+          <button
+            type="button"
+            disabled={findMatchCount === 0}
+            aria-label="Previous desktop find match"
+            onClick={() =>
+              setFindIndex((i) => (i - 1 + Math.max(1, findMatchCount)) % Math.max(1, findMatchCount))
+            }
+            className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-35"
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={findMatchCount === 0}
+            aria-label="Next desktop find match"
+            onClick={() => setFindIndex((i) => (i + 1) % Math.max(1, findMatchCount))}
+            className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-35"
+          >
+            <ChevronDown className="w-3.5 h-3.5" />
+          </button>
           <button
             type="button"
             aria-label="Close find bar"
             onClick={() => {
               setShowFindBar(false);
               setFindQuery('');
+              setFindIndex(0);
             }}
             className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800"
           >
@@ -825,6 +918,34 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
             <div className="max-h-72 overflow-y-auto space-y-2 text-xs">
               {libraryTab === 'bookmarks' && (
                 <>
+                  {bookmarks.length > 0 && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        data-testid="pc-export-bookmarks-btn"
+                        onClick={() => {
+                          const jsonText = JSON.stringify(bookmarks, null, 2);
+                          navigator.clipboard?.writeText(jsonText)?.catch?.(() => {});
+                          try {
+                            const blob = new Blob([jsonText], { type: 'application/json' });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = 'navai-bookmarks.json';
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          } catch {
+                            // Ignore Blob/download block in constrained contexts
+                          }
+                          onNotify(`Exported ${bookmarks.length} bookmarks (.json)`);
+                        }}
+                        className="text-[11px] font-semibold text-[#0284C7] dark:text-[#00D4FF] hover:underline flex items-center gap-1"
+                      >
+                        <Download className="w-3 h-3" />
+                        Export Bookmarks (.json)
+                      </button>
+                    </div>
+                  )}
                   {bookmarks.length === 0 ? (
                     <p className="text-slate-500 py-4 text-center">No bookmarks saved yet.</p>
                   ) : (
@@ -836,10 +957,13 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
                         <button
                           type="button"
                           onClick={() => submitUrl(b.url)}
-                          className="min-w-0 text-left flex-1"
+                          className="min-w-0 text-left flex-1 flex items-center gap-2"
                         >
-                          <p className="font-semibold truncate">{b.title}</p>
-                          <p className="text-[10.5px] font-mono text-slate-500 truncate">{b.url}</p>
+                          <SiteFavicon url={b.url} label={b.title} size={28} roundedClass="rounded-lg" />
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold truncate">{b.title}</p>
+                            <p className="text-[10.5px] font-mono text-slate-500 truncate">{b.url}</p>
+                          </div>
                         </button>
                         <button
                           type="button"
@@ -879,10 +1003,13 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
                         <button
                           type="button"
                           onClick={() => submitUrl(h.url)}
-                          className="min-w-0 text-left flex-1"
+                          className="min-w-0 text-left flex-1 flex items-center gap-2"
                         >
-                          <p className="font-semibold truncate">{h.title}</p>
-                          <p className="text-[10.5px] font-mono text-slate-500 truncate">{h.url}</p>
+                          <SiteFavicon url={h.url} label={h.title} size={26} roundedClass="rounded-lg" />
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold truncate">{h.title}</p>
+                            <p className="text-[10.5px] font-mono text-slate-500 truncate">{h.url}</p>
+                          </div>
                         </button>
                         <button
                           type="button"
@@ -1012,8 +1139,24 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
               <Sparkles className="w-4 h-4 text-[#0284C7]" />
             </button>
 
-            <div className="space-y-2 pt-1">
-              <label className="flex items-center justify-between">
+            <div className="space-y-2.5 pt-1">
+              <label className="flex items-center justify-between gap-2">
+                <span>Search Engine</span>
+                <select
+                  aria-label="Desktop Search Engine"
+                  value={searchEngine}
+                  onChange={(e) => onChangeSearchEngine(e.target.value as SearchEngineId)}
+                  className="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent text-xs"
+                >
+                  {(Object.keys(SEARCH_ENGINES) as SearchEngineId[]).map((id) => (
+                    <option key={id} value={id}>
+                      {SEARCH_ENGINES[id].label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex items-center justify-between gap-2">
                 <span>Theme Mode</span>
                 <select
                   aria-label="Desktop Theme Mode"
@@ -1024,9 +1167,29 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
                   className="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent text-xs"
                 >
                   <option value="LIGHT">Light</option>
-                  <option value="DARK">Dark</option>
+                  <option value="OLED_DARK">OLED Dark</option>
                   <option value="SYSTEM">System</option>
                 </select>
+              </label>
+
+              <label className="flex items-center justify-between">
+                <span>Always Use HTTPS</span>
+                <input
+                  type="checkbox"
+                  aria-label="Desktop Always Use HTTPS"
+                  checked={prefs.alwaysUseHttps ?? true}
+                  onChange={(e) => onUpdatePrefs({ alwaysUseHttps: e.target.checked })}
+                />
+              </label>
+
+              <label className="flex items-center justify-between">
+                <span>Stop External App Redirects</span>
+                <input
+                  type="checkbox"
+                  aria-label="Desktop Stop External App Redirects"
+                  checked={prefs.stopAppRedirects ?? true}
+                  onChange={(e) => onUpdatePrefs({ stopAppRedirects: e.target.checked })}
+                />
               </label>
 
               <label className="flex items-center justify-between">
@@ -1046,6 +1209,56 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
                   onChange={(e) => onUpdatePrefs({ saveHistoryEnabled: e.target.checked })}
                 />
               </label>
+
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                <p className="text-[11px] font-bold text-slate-500">Clear Browsing Data</p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onClearSpecificData
+                        ? onClearSpecificData('history')
+                        : onClearAllBrowsingData()
+                    }
+                    className="py-1.5 px-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold"
+                  >
+                    Clear History
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onClearSpecificData
+                        ? onClearSpecificData('cookies')
+                        : onNotify('Cookies cleared')
+                    }
+                    className="py-1.5 px-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold"
+                  >
+                    Clear Cookies
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onClearSpecificData
+                        ? onClearSpecificData('cache')
+                        : onNotify('Cache cleared')
+                    }
+                    className="py-1.5 px-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold"
+                  >
+                    Clear Cache
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onClearSpecificData
+                        ? onClearSpecificData('all')
+                        : onClearAllBrowsingData()
+                    }
+                    className="py-1.5 px-2 rounded-lg bg-red-600 text-white hover:bg-red-500 text-[11px] font-semibold"
+                  >
+                    Clear All Data
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -1126,32 +1339,84 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
               {speedDial
                 .filter((item) => !isElementBlocked(`tile:${item.id}`))
                 .map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => submitUrl(item.url)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setContextLink({
-                        title: item.title,
-                        url: item.url,
-                        elementSelector: `tile:${item.id}`,
-                      });
-                    }}
-                    className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] hover:border-[#0284C7] text-left flex items-center gap-3 transition-colors"
-                  >
-                    <span
-                      style={{ backgroundColor: item.accentBg }}
-                      className="w-9 h-9 rounded-xl text-white text-xs font-bold flex items-center justify-center shrink-0"
+                  <div key={item.id} className="group relative">
+                    <button
+                      type="button"
+                      onClick={() => submitUrl(item.url)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setContextLink({
+                          title: item.title,
+                          url: item.url,
+                          elementSelector: `tile:${item.id}`,
+                        });
+                      }}
+                      className="w-full p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] hover:border-[#0284C7] text-left flex items-center gap-3 transition-colors"
                     >
-                      {item.shortCode}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold truncate">{item.title}</p>
-                      <p className="text-[10px] font-mono text-slate-500 truncate">Right-click menu</p>
+                      <SiteFavicon
+                        url={item.url}
+                        label={item.title}
+                        shortCode={item.shortCode}
+                        accentBg={item.accentBg}
+                        size={36}
+                        roundedClass="rounded-xl"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold truncate">{item.title}</p>
+                        <p className="text-[10px] font-mono text-slate-500 truncate">
+                          {extractDisplayHost(item.url)}
+                        </p>
+                      </div>
+                    </button>
+                    <div className="absolute -top-1.5 -right-1.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                      {onUpdateSpeedDial && (
+                        <button
+                          type="button"
+                          aria-label={`Edit shortcut ${item.title}`}
+                          onClick={() => {
+                            setSdTitleDraft(item.title);
+                            setSdUrlDraft(item.url);
+                            setSpeedDialEditor({ mode: 'edit', item });
+                          }}
+                          className="w-5 h-5 rounded-full bg-[#0284C7] text-white flex items-center justify-center shadow"
+                        >
+                          <Pencil className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                      {onDeleteSpeedDial && (
+                        <button
+                          type="button"
+                          aria-label={`Remove shortcut ${item.title}`}
+                          onClick={() => onDeleteSpeedDial(item.id)}
+                          className="w-5 h-5 rounded-full bg-slate-900/85 text-white flex items-center justify-center shadow"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
-                  </button>
+                  </div>
                 ))}
+
+              {onAddSpeedDial && (
+                <button
+                  type="button"
+                  data-testid="pc-add-speed-dial-btn"
+                  onClick={() => {
+                    setSdTitleDraft('');
+                    setSdUrlDraft('https://');
+                    setSpeedDialEditor({ mode: 'add' });
+                  }}
+                  className="p-3 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-[#0284C7] text-left flex items-center gap-3 transition-colors"
+                >
+                  <span className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                    <Plus className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold">Add Site</p>
+                    <p className="text-[10px] text-slate-500 truncate">Custom bookmark</p>
+                  </div>
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -1209,6 +1474,60 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
                 </div>
               </div>
 
+              {portal.actionLinks && portal.actionLinks.length > 0 && (
+                <div data-testid="pc-portal-action-links" className="flex flex-wrap gap-2">
+                  {portal.actionLinks.map((link) => (
+                    <button
+                      key={link.label}
+                      type="button"
+                      onClick={() => submitUrl(link.url)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-900/30 border border-sky-200 dark:border-sky-800 text-[#0284C7] dark:text-[#00D4FF] text-xs font-semibold hover:bg-sky-100 dark:hover:bg-sky-900/50 transition-colors"
+                    >
+                      <span>{link.label}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {portal.searchResults && portal.searchResults.length > 0 && (
+                <div data-testid="pc-search-results" className="space-y-3">
+                  {portal.searchResults.map((res) => (
+                    <button
+                      key={res.targetUrl}
+                      type="button"
+                      onClick={() => submitUrl(res.targetUrl)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setContextLink({
+                          title: res.title,
+                          url: res.targetUrl,
+                        });
+                      }}
+                      className="w-full text-left p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] hover:border-[#0284C7] transition-colors flex items-start gap-3"
+                    >
+                      <SiteFavicon
+                        url={res.targetUrl}
+                        label={res.title}
+                        size={32}
+                        roundedClass="rounded-xl"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
+                          {res.displayUrl}
+                        </p>
+                        <h3 className="text-sm font-bold text-[#0369A1] dark:text-[#38BDF8] mt-0.5">
+                          {highlightText(res.title)}
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
+                          {highlightText(res.snippet)}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {portal.hasInteractiveRtpsForm && (
                 <RtpsInteractiveForm
                   form={rtpsForm}
@@ -1260,10 +1579,18 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
               aria-label="Link Context Menu"
               className="w-full max-w-xs rounded-3xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
             >
-              <div className="px-4 py-3 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <div className="min-w-0">
-                  <p className="text-xs font-bold truncate">{contextLink.title}</p>
-                  <p className="text-[11px] font-mono text-slate-500 truncate">{contextLink.url}</p>
+              <div className="px-4 py-3 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <SiteFavicon
+                    url={contextLink.url}
+                    label={contextLink.title}
+                    size={28}
+                    roundedClass="rounded-lg"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold truncate">{contextLink.title}</p>
+                    <p className="text-[11px] font-mono text-slate-500 truncate">{contextLink.url}</p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -1308,7 +1635,7 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
                     label: 'Copy Link',
                     icon: Copy,
                     act: () => {
-                      navigator.clipboard?.writeText(contextLink.url);
+                      navigator.clipboard?.writeText(contextLink.url)?.catch?.(() => {});
                       onNotify('Link copied');
                     },
                   },
@@ -1316,7 +1643,7 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
                     label: 'Copy Text',
                     icon: FileText,
                     act: () => {
-                      navigator.clipboard?.writeText(contextLink.title);
+                      navigator.clipboard?.writeText(contextLink.title)?.catch?.(() => {});
                       onNotify('Link text copied');
                     },
                   },
@@ -1408,6 +1735,109 @@ export const DesktopBrowser: React.FC<DesktopBrowserProps> = ({
                 </button>
               </div>
             </div>
+          </div>
+        )}
+        {/* Add / Edit Custom Desktop Speed Dial Modal */}
+        {speedDialEditor && (
+          <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+            <form
+              role="dialog"
+              aria-label={
+                speedDialEditor.mode === 'add'
+                  ? 'Add Desktop Speed Dial Site'
+                  : 'Edit Desktop Speed Dial Site'
+              }
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleanTitle = sdTitleDraft.trim();
+                const cleanUrl = sdUrlDraft.trim();
+                if (!cleanTitle || !cleanUrl) return;
+                if (speedDialEditor.mode === 'add' && onAddSpeedDial) {
+                  onAddSpeedDial(cleanTitle, cleanUrl);
+                } else if (speedDialEditor.mode === 'edit' && onUpdateSpeedDial) {
+                  onUpdateSpeedDial({
+                    ...speedDialEditor.item,
+                    title: cleanTitle,
+                    url: cleanUrl,
+                    shortCode: cleanTitle.slice(0, 2).toUpperCase(),
+                  });
+                }
+                setSpeedDialEditor(null);
+              }}
+              className="w-full max-w-md rounded-3xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-5 space-y-3 shadow-2xl"
+            >
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-bold">
+                  {speedDialEditor.mode === 'add'
+                    ? 'Add Speed Dial Bookmark'
+                    : 'Edit Speed Dial Shortcut'}
+                </h4>
+                <button
+                  type="button"
+                  aria-label="Close Add Site"
+                  onClick={() => setSpeedDialEditor(null)}
+                  className="p-1"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {speedDialEditor.mode === 'add' && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-semibold text-slate-500">Popular Quick-Pin Sites</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {POPULAR_DESKTOP_QUICK_PINS.map((pin) => (
+                      <button
+                        key={pin.url}
+                        type="button"
+                        onClick={() => {
+                          setSdTitleDraft(pin.title);
+                          setSdUrlDraft(pin.url);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-[#0284C7] text-[11px] font-medium"
+                      >
+                        <SiteFavicon url={pin.url} label={pin.title} size={14} roundedClass="rounded" />
+                        <span>{pin.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  required
+                  value={sdTitleDraft}
+                  onChange={(e) => setSdTitleDraft(e.target.value)}
+                  placeholder="Site Name (e.g. Wikipedia)"
+                  className="w-full h-9 px-3 rounded-xl text-xs border border-slate-300 dark:border-slate-700 bg-transparent outline-none"
+                />
+                <input
+                  type="text"
+                  required
+                  value={sdUrlDraft}
+                  onChange={(e) => setSdUrlDraft(e.target.value)}
+                  placeholder="https://en.wikipedia.org"
+                  className="w-full h-9 px-3 rounded-xl text-xs font-mono border border-slate-300 dark:border-slate-700 bg-transparent outline-none"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSpeedDialEditor(null)}
+                  className="px-3 py-1.5 rounded-xl text-xs border border-slate-300 dark:border-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 rounded-xl bg-[#0284C7] text-white text-xs font-semibold"
+                >
+                  Save Shortcut
+                </button>
+              </div>
+            </form>
           </div>
         )}
       </div>

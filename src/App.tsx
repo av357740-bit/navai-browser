@@ -3,6 +3,7 @@ import { EyeOff, Monitor, Smartphone } from 'lucide-react';
 import {
   BRAND_CONFIG,
   normalizeInputToUrl,
+  upgradeToHttpsIfEnabled,
 } from './core/urlUtils';
 import {
   HistoryItem,
@@ -76,6 +77,8 @@ export default function App() {
       pullToRefreshEnabled: true,
       defaultDesktopMode: false,
       saveHistoryEnabled: true,
+      alwaysUseHttps: true,
+      stopAppRedirects: true,
       adBlockEnabled: true,
       adBlockPausedSites: [],
       privacyLockEnabled: true,
@@ -212,7 +215,10 @@ export default function App() {
   };
 
   const handleNavigate = (rawInput: string) => {
-    const normalized = normalizeInputToUrl(rawInput, prefs.searchEngine);
+    const normalized = upgradeToHttpsIfEnabled(
+      normalizeInputToUrl(rawInput, prefs.searchEngine),
+      prefs.alwaysUseHttps ?? true
+    );
     const portal =
       normalized === BRAND_CONFIG.homeUri ? null : resolvePortalContent(normalized);
     const nextTitle = portal ? portal.title : 'Speed Dial';
@@ -244,7 +250,10 @@ export default function App() {
   };
 
   const handleOpenUrlInNewTab = (rawInput: string, incognito: boolean, groupLabel?: string) => {
-    const normalized = normalizeInputToUrl(rawInput, prefs.searchEngine);
+    const normalized = upgradeToHttpsIfEnabled(
+      normalizeInputToUrl(rawInput, prefs.searchEngine),
+      prefs.alwaysUseHttps ?? true
+    );
     const portal =
       normalized === BRAND_CONFIG.homeUri ? null : resolvePortalContent(normalized);
     const nextTitle = portal ? portal.title : 'Speed Dial';
@@ -331,9 +340,38 @@ export default function App() {
     }
   };
 
-  const handleClearAllBrowsingData = () => {
+  const handleClearSpecificBrowsingData = (
+    scope: 'history' | 'cache' | 'cookies' | 'all'
+  ) => {
+    if (scope === 'history') {
+      setHistory([]);
+      notify('Browsing history cleared');
+      return;
+    }
+    if (scope === 'cache') {
+      try {
+        window.caches?.keys?.().then((keys) => keys.forEach((k) => window.caches.delete(k)));
+      } catch {
+        // Ignore CacheStorage error in restricted contexts
+      }
+      notify('Browser cache cleared');
+      return;
+    }
+    if (scope === 'cookies') {
+      notify('Site cookies cleared');
+      return;
+    }
     setHistory([]);
+    try {
+      window.caches?.keys?.().then((keys) => keys.forEach((k) => window.caches.delete(k)));
+    } catch {
+      // Ignore CacheStorage error
+    }
     notify('History, cache & cookies cleared');
+  };
+
+  const handleClearAllBrowsingData = () => {
+    handleClearSpecificBrowsingData('all');
   };
 
   const handleTriggerDownload = (fileName: string, sourceUrl: string, sizeLabel: string) => {
@@ -635,6 +673,28 @@ export default function App() {
                   setPrefs((prev) => ({ ...prev, searchEngine: engine }))
                 }
                 onToggleBookmark={handleToggleBookmark}
+                onAddSpeedDial={(title, url) => {
+                  const normalized = normalizeInputToUrl(url, prefs.searchEngine);
+                  setSpeedDial((prev) => [
+                    ...prev,
+                    {
+                      id: `sd-${Date.now()}`,
+                      title: title.trim() || normalized,
+                      url: normalized,
+                      shortCode: (title.trim() || 'NA').slice(0, 2).toUpperCase(),
+                      accentBg: '#0E7490',
+                    },
+                  ]);
+                  notify(`Added "${title.trim() || normalized}" to Speed Dial`);
+                }}
+                onUpdateSpeedDial={(updated) => {
+                  setSpeedDial((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+                  notify(`Updated "${updated.title}"`);
+                }}
+                onDeleteSpeedDial={(id) => {
+                  setSpeedDial((prev) => prev.filter((s) => s.id !== id));
+                  notify('Shortcut removed');
+                }}
                 onDeleteBookmark={(id) =>
                   setBookmarks((prev) => prev.filter((b) => b.id !== id))
                 }
@@ -642,6 +702,7 @@ export default function App() {
                   setHistory((prev) => prev.filter((h) => h.id !== id))
                 }
                 onClearAllBrowsingData={handleClearAllBrowsingData}
+                onClearSpecificData={handleClearSpecificBrowsingData}
                 onTriggerDownload={(fileName, url) =>
                   handleTriggerDownload(fileName, url, '48 KB')
                 }
@@ -782,6 +843,7 @@ export default function App() {
                     setHistory((prev) => prev.filter((h) => h.id !== id))
                   }
                   onClearAllBrowsingData={handleClearAllBrowsingData}
+                  onClearSpecificData={handleClearSpecificBrowsingData}
                   onAddSpeedDial={(title, url) =>
                     setSpeedDial((prev) => [
                       ...prev,

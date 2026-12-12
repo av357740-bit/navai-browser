@@ -46,6 +46,7 @@ import {
   isHomeUrl,
   isSecureUrl,
   normalizeInputToUrl,
+  unwrapSearchRedirectUrl,
 } from '../core/urlUtils';
 import {
   BrowserTab,
@@ -101,6 +102,7 @@ import {
 } from './Phase4Modals';
 import { NavAiLogo } from './NavAiLogo';
 import { SearchEngineLogo } from './SearchEngineIcons';
+import { SiteFavicon } from './SiteFavicon';
 import { AiAutomationHub } from './AiAutomationHub';
 import {
   DEFAULT_BRIDGE_ORIGIN,
@@ -118,6 +120,8 @@ export interface BrowserPrefsState {
   pullToRefreshEnabled: boolean;
   defaultDesktopMode: boolean;
   saveHistoryEnabled: boolean;
+  alwaysUseHttps?: boolean;
+  stopAppRedirects?: boolean;
   adBlockEnabled?: boolean;
   adBlockPausedSites?: string[];
   backgroundVideoAudioEnabled?: boolean;
@@ -126,6 +130,15 @@ export interface BrowserPrefsState {
   autoClearOnExitEnabled?: boolean;
   maxActiveTabs?: number;
 }
+
+const POPULAR_MOBILE_QUICK_PINS = [
+  { title: 'Google', url: 'https://www.google.com' },
+  { title: 'Wikipedia', url: 'https://en.wikipedia.org' },
+  { title: 'RTPS Bihar', url: 'https://serviceonline.bihar.gov.in' },
+  { title: 'SSC Portal', url: 'https://ssc.gov.in' },
+  { title: 'DigiLocker', url: 'https://www.digilocker.gov.in' },
+  { title: 'Sarvam AI', url: 'https://www.sarvam.ai' },
+] as const;
 
 interface InteractiveBrowserProps {
   tabsState: TabsState;
@@ -153,6 +166,7 @@ interface InteractiveBrowserProps {
   onUpdateBookmark: (id: string, title: string, url: string) => void;
   onDeleteHistoryItem: (id: string) => void;
   onClearAllBrowsingData: () => void;
+  onClearSpecificData?: (scope: 'history' | 'cache' | 'cookies' | 'all') => void;
   onAddSpeedDial: (title: string, url: string) => void;
   onUpdateSpeedDial: (item: SpeedDialItem) => void;
   onDeleteSpeedDial: (id: string) => void;
@@ -221,6 +235,7 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
   onUpdateBookmark,
   onDeleteHistoryItem,
   onClearAllBrowsingData,
+  onClearSpecificData,
   onAddSpeedDial,
   onUpdateSpeedDial,
   onDeleteSpeedDial,
@@ -613,7 +628,7 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
       2
     );
     const promptText = buildZeroMcpCopyPrompt(activeTab.title, activeTab.url, snapshotJson);
-    navigator.clipboard?.writeText(promptText);
+    navigator.clipboard?.writeText(promptText)?.catch?.(() => {});
     onNotify('Zero-MCP Form Prompt copied! Paste into ChatGPT/Claude/Gemini.');
   };
 
@@ -691,6 +706,7 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
     return [
       portal.heading,
       portal.subheading,
+      ...(portal.searchResults || []).map((r) => `${r.title} ${r.displayUrl} ${r.snippet}`),
       ...portal.sections.map((s) => `${s.title} ${s.body}`),
     ].join(' ');
   }, [offlineViewing, portal]);
@@ -711,12 +727,13 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
   const groupedHistory = useMemo(() => groupHistoryByDay(filteredHistory), [filteredHistory]);
 
   const triggerNav = (raw: string) => {
+    const unwrapped = unwrapSearchRedirectUrl(raw);
     setOfflineViewing(null);
     setSubScreen('browser');
     setSelectedUploadName(null);
     setIsLoadingPulse(true);
-    onNavigate(raw);
-    const nextUrl = normalizeInputToUrl(raw, prefs.searchEngine);
+    onNavigate(unwrapped);
+    const nextUrl = normalizeInputToUrl(unwrapped, prefs.searchEngine);
     if (!isHomeUrl(nextUrl) && adBlockEnabled) {
       const engine = adBlockEngineRef.current;
       engine.globalEnabled = true;
@@ -1212,12 +1229,14 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                     }}
                     className="flex flex-col items-center w-full py-1 px-0.5 rounded-xl hover:bg-slate-500/10 transition-colors"
                   >
-                    <span
-                      style={{ backgroundColor: item.accentBg }}
-                      className="w-12 h-12 rounded-2xl flex items-center justify-center text-white font-bold text-sm shadow-xs"
-                    >
-                      {item.shortCode}
-                    </span>
+                    <SiteFavicon
+                      url={item.url}
+                      label={item.title}
+                      shortCode={item.shortCode}
+                      accentBg={item.accentBg}
+                      size={48}
+                      roundedClass="rounded-2xl"
+                    />
                     <span className="mt-1.5 text-[10.5px] font-medium truncate w-full text-center tracking-tight">
                       {item.title}
                     </span>
@@ -1378,6 +1397,64 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                   <p className="text-xs leading-relaxed opacity-80">
                     {highlightMatches(translateDemoText(portal.subheading), findQuery)}
                   </p>
+
+                  {!readerModeActive && portal.actionLinks && portal.actionLinks.length > 0 && (
+                    <div data-testid="mobile-portal-action-links" className="flex flex-wrap gap-1.5">
+                      {portal.actionLinks.map((link) => (
+                        <button
+                          key={link.label}
+                          type="button"
+                          onClick={() => triggerNav(link.url)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[#0284C7] dark:text-[#00D4FF] text-[11px] font-semibold"
+                        >
+                          <span>{link.label}</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Clickable Search Results (Fixes blank-page search links) */}
+                  {portal.searchResults && portal.searchResults.length > 0 && !readerModeActive && (
+                    <div data-testid="mobile-search-results" className="space-y-2.5">
+                      {portal.searchResults.map((res) => (
+                        <button
+                          key={res.targetUrl}
+                          type="button"
+                          onClick={() => triggerNav(res.targetUrl)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setContextLink({ title: res.title, url: res.targetUrl });
+                          }}
+                          className={`w-full text-left p-3 rounded-2xl border transition-colors ${
+                            prefs.forceDarkWebPages
+                              ? 'bg-[#121925] border-slate-800 hover:border-cyan-500/60'
+                              : 'bg-white border-slate-200 hover:border-[#0284C7] shadow-xs'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <SiteFavicon
+                              url={res.targetUrl}
+                              label={res.title}
+                              size={26}
+                              roundedClass="rounded-lg"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
+                                {res.displayUrl}
+                              </p>
+                              <p className="text-xs font-bold text-[#0369A1] dark:text-[#38BDF8] leading-snug line-clamp-2">
+                                {highlightMatches(res.title, findQuery)}
+                              </p>
+                            </div>
+                          </div>
+                          <p className="text-[11px] opacity-80 mt-1.5 leading-relaxed">
+                            {highlightMatches(res.snippet, findQuery)}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Phase 2 Interactive RTPS Bihar Form (Cascading Dropdowns + AI Auto-Fill + Manual Upload Pause) */}
                   {portal.hasInteractiveRtpsForm && !readerModeActive && (
@@ -1583,12 +1660,15 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                         <button
                           type="button"
                           onClick={() => triggerNav(bm.url)}
-                          className="flex-1 min-w-0 text-left"
+                          className="flex-1 min-w-0 text-left flex items-center gap-2.5"
                         >
-                          <p className="text-xs font-semibold truncate">{bm.title}</p>
-                          <p className="text-[11px] opacity-65 truncate font-mono">
-                            {extractDisplayHost(bm.url)}
-                          </p>
+                          <SiteFavicon url={bm.url} label={bm.title} size={32} roundedClass="rounded-lg" />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold truncate">{bm.title}</p>
+                            <p className="text-[11px] opacity-65 truncate font-mono">
+                              {extractDisplayHost(bm.url)}
+                            </p>
+                          </div>
                         </button>
                         <div className="flex items-center gap-1 shrink-0">
                           <button
@@ -1673,12 +1753,15 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                           <button
                             type="button"
                             onClick={() => triggerNav(item.url)}
-                            className="flex-1 min-w-0 text-left"
+                            className="flex-1 min-w-0 text-left flex items-center gap-2.5"
                           >
-                            <p className="text-xs font-medium truncate">{item.title}</p>
-                            <p className="text-[11px] opacity-65 truncate font-mono">
-                              {extractDisplayHost(item.url)}
-                            </p>
+                            <SiteFavicon url={item.url} label={item.title} size={28} roundedClass="rounded-lg" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-medium truncate">{item.title}</p>
+                              <p className="text-[11px] opacity-65 truncate font-mono">
+                                {extractDisplayHost(item.url)}
+                              </p>
+                            </div>
                           </button>
                           <button
                             type="button"
@@ -1906,6 +1989,18 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                   checked: prefs.saveHistoryEnabled,
                   onToggle: () => onUpdatePrefs({ saveHistoryEnabled: !prefs.saveHistoryEnabled }),
                 },
+                {
+                  label: 'Always Use HTTPS',
+                  desc: 'Automatically upgrade insecure http:// links',
+                  checked: prefs.alwaysUseHttps ?? true,
+                  onToggle: () => onUpdatePrefs({ alwaysUseHttps: !(prefs.alwaysUseHttps ?? true) }),
+                },
+                {
+                  label: 'Stop External App Redirects',
+                  desc: 'Keep intent:// & market:// links safely inside NavAI',
+                  checked: prefs.stopAppRedirects ?? true,
+                  onToggle: () => onUpdatePrefs({ stopAppRedirects: !(prefs.stopAppRedirects ?? true) }),
+                },
               ].map((row) => (
                 <div
                   key={row.label}
@@ -1994,6 +2089,42 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                 Strict Zero-PII Privacy Guarantee
               </p>
               NavAI Browser never stores your name, Aadhaar, PAN, phone number, address, or form answers on disk or any server.
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  onClearSpecificData
+                    ? onClearSpecificData('history')
+                    : onClearAllBrowsingData()
+                }
+                className="py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-[11px] font-semibold hover:bg-slate-500/10"
+              >
+                Clear History
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onClearSpecificData
+                    ? onClearSpecificData('cookies')
+                    : onNotify('Cookies cleared')
+                }
+                className="py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-[11px] font-semibold hover:bg-slate-500/10"
+              >
+                Clear Cookies
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onClearSpecificData
+                    ? onClearSpecificData('cache')
+                    : onNotify('Cache cleared')
+                }
+                className="py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-[11px] font-semibold hover:bg-slate-500/10"
+              >
+                Clear Cache
+              </button>
             </div>
 
             <button
@@ -2290,9 +2421,12 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                             setSubScreen('browser');
                             setShowTabSwitcher(false);
                           }}
-                          className="flex-1 min-w-0 text-left text-xs font-semibold truncate"
+                          className="flex-1 min-w-0 text-left text-xs font-semibold truncate flex items-center gap-1.5"
                         >
-                          {tab.title}
+                          {!isHomeUrl(tab.url) && (
+                            <SiteFavicon url={tab.url} label={tab.title} size={18} roundedClass="rounded" />
+                          )}
+                          <span className="truncate">{tab.title}</span>
                         </button>
                         <button
                           type="button"
@@ -2785,6 +2919,27 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
             <h4 className="text-sm font-bold">
               {speedDialModal.mode === 'add' ? 'Add Speed Dial Site' : 'Edit Shortcut'}
             </h4>
+            {speedDialModal.mode === 'add' && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold opacity-70">Popular Quick-Pin Sites</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {POPULAR_MOBILE_QUICK_PINS.map((pin) => (
+                    <button
+                      key={pin.url}
+                      type="button"
+                      onClick={() => {
+                        setSdTitle(pin.title);
+                        setSdUrl(pin.url);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-xl border border-slate-300 dark:border-slate-700 text-[11px] font-medium hover:border-[#0284C7]"
+                    >
+                      <SiteFavicon url={pin.url} label={pin.title} size={13} roundedClass="rounded" />
+                      <span>{pin.title}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="space-y-2">
               <input
                 type="text"
@@ -2967,9 +3122,17 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
             }`}
           >
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-xs font-bold truncate">{contextLink.title}</p>
-                <p className="text-[11px] font-mono opacity-65 truncate">{contextLink.url}</p>
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <SiteFavicon
+                  url={contextLink.url}
+                  label={contextLink.title}
+                  size={30}
+                  roundedClass="rounded-lg"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold truncate">{contextLink.title}</p>
+                  <p className="text-[11px] font-mono opacity-65 truncate">{contextLink.url}</p>
+                </div>
               </div>
               <button
                 type="button"
@@ -3015,8 +3178,8 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                       : triggerNav(contextLink.url),
                 },
                 { label: 'Preview page', icon: ExternalLink, act: () => setPreviewUrl(contextLink.url) },
-                { label: 'Copy Link', icon: CopyIcon, act: () => { navigator.clipboard?.writeText(contextLink.url); onNotify('Link copied'); } },
-                { label: 'Copy Text', icon: FileText, act: () => { navigator.clipboard?.writeText(contextLink.title); onNotify('Text copied'); } },
+                { label: 'Copy Link', icon: CopyIcon, act: () => { navigator.clipboard?.writeText(contextLink.url)?.catch?.(() => {}); onNotify('Link copied'); } },
+                { label: 'Copy Text', icon: FileText, act: () => { navigator.clipboard?.writeText(contextLink.title)?.catch?.(() => {}); onNotify('Text copied'); } },
                 { label: 'Download link', icon: Download, act: () => onTriggerDownload(`${extractDisplayHost(contextLink.url)}.html`, contextLink.url, '42 KB') },
                 {
                   label: 'Share...',
@@ -3024,11 +3187,11 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                   act: () => {
                     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
                       navigator.share({ title: contextLink.title, url: contextLink.url }).catch(() => {
-                        navigator.clipboard?.writeText(contextLink.url);
+                        navigator.clipboard?.writeText(contextLink.url)?.catch?.(() => {});
                       });
                       onNotify('Share sheet opened');
                     } else {
-                      navigator.clipboard?.writeText(contextLink.url);
+                      navigator.clipboard?.writeText(contextLink.url)?.catch?.(() => {});
                       onNotify('Share link copied to clipboard');
                     }
                   },

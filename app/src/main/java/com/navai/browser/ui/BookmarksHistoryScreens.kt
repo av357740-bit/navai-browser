@@ -257,7 +257,12 @@ fun LibraryHubScreen(
                             items(filteredBookmarks, key = { it.id }) { item ->
                                 ListItem(
                                     leadingContent = {
-                                        Icon(Icons.Default.Bookmark, contentDescription = null, tint = accentCyan)
+                                        SiteFavicon(
+                                            url = item.url,
+                                            label = item.title,
+                                            size = 36.dp,
+                                            cornerRadius = 10.dp
+                                        )
                                     },
                                     headlineContent = {
                                         Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -323,7 +328,12 @@ fun LibraryHubScreen(
                                     items(itemsInGroup, key = { it.id }) { entry ->
                                         ListItem(
                                             leadingContent = {
-                                                Icon(Icons.Default.History, contentDescription = null, tint = accentCyan)
+                                                SiteFavicon(
+                                                    url = entry.url,
+                                                    label = entry.title,
+                                                    size = 36.dp,
+                                                    cornerRadius = 10.dp
+                                                )
                                             },
                                             headlineContent = {
                                                 Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis)

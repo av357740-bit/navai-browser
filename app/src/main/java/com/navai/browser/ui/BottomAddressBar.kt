@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,9 +67,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlin.math.abs
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -115,6 +118,7 @@ fun BottomAddressBar(
     onOpenShieldAndMedia: () -> Unit = {},
     onShareCurrentUrl: (String) -> Unit,
     onGoHome: () -> Unit,
+    onSwipeSwitchTab: (delta: Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -362,6 +366,35 @@ fun BottomAddressBar(
                             .height(40.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(pillBg)
+                            .pointerInput(tab.id, tabCount, atBottom) {
+                                var totalX = 0f
+                                var totalY = 0f
+                                var triggered = false
+                                detectDragGestures(
+                                    onDragStart = {
+                                        totalX = 0f
+                                        totalY = 0f
+                                        triggered = false
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        totalX += dragAmount.x
+                                        totalY += dragAmount.y
+                                        if (!triggered) {
+                                            if (abs(totalX) > 64f && abs(totalX) > abs(totalY) * 1.35f && tabCount > 1) {
+                                                triggered = true
+                                                change.consume()
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSwipeSwitchTab(if (totalX < 0f) 1 else -1)
+                                            } else if (atBottom && totalY < -52f && abs(totalY) > abs(totalX) * 1.4f) {
+                                                triggered = true
+                                                change.consume()
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onOpenTabSwitcher()
+                                            }
+                                        }
+                                    }
+                                )
+                            }
                             .clickable {
                                 val initial = if (isHome) "" else tab.url
                                 textFieldValue = TextFieldValue(

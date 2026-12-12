@@ -13,6 +13,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.navai.browser.core.UrlUtils
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -52,7 +53,8 @@ class NavWebViewClient(
     private val onSslStatusChanged: (tabId: String, hasSslError: Boolean) -> Unit,
     private val onPageCommittedForHistory: (tabId: String, title: String, url: String) -> Unit,
     private val onSslErrorChallenge: ((PendingSslError) -> Unit)? = null,
-    private val onRenderCrashRecover: ((tabId: String) -> Unit)? = null
+    private val onRenderCrashRecover: ((tabId: String) -> Unit)? = null,
+    private val onGoHomeRequested: ((tabId: String) -> Unit)? = null
 ) : WebViewClient() {
 
     private val requestInterceptors = CopyOnWriteArrayList<NetworkRequestInterceptor>()
@@ -88,6 +90,34 @@ class NavWebViewClient(
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val uri = request.url ?: return false
         val scheme = uri.scheme?.lowercase() ?: return false
+        val rawUrl = uri.toString()
+
+        if (rawUrl.equals("navai://home", ignoreCase = true) || scheme == "navai") {
+            onLoadingChanged(tabId, false)
+            onGoHomeRequested?.invoke(tabId)
+            return true
+        }
+
+        // Unwrap search engine redirect wrappers (/url?q=, uddg=, RU=, /ck/a, /amp/s/) on main frame
+        // so tapping Google/Bing/DDG search results lands directly on the target site with zero blank stall.
+        if ((scheme == "http" || scheme == "https") && request.isForMainFrame) {
+            val unwrapped = UrlUtils.unwrapSearchRedirectUrl(rawUrl)
+            if (unwrapped != rawUrl &&
+                (unwrapped.startsWith("https://", ignoreCase = true) ||
+                    unwrapped.startsWith("http://", ignoreCase = true))
+            ) {
+                val upgradedTarget = if (alwaysUseHttpsProvider() && unwrapped.startsWith("http://", ignoreCase = true)) {
+                    val targetHost = runCatching { Uri.parse(unwrapped).host?.lowercase() }.getOrNull().orEmpty()
+                    val isLocal = targetHost == "localhost" || targetHost == "127.0.0.1" ||
+                        targetHost.startsWith("192.168.") || targetHost.startsWith("10.")
+                    if (!isLocal && targetHost.isNotBlank()) "https://${unwrapped.removePrefix("http://")}" else unwrapped
+                } else {
+                    unwrapped
+                }
+                view.loadUrl(upgradedTarget)
+                return true
+            }
+        }
 
         // Optional HTTPS-only upgrade for public web hosts (skips localhost / local IP)
         if (scheme == "http" && request.isForMainFrame && alwaysUseHttpsProvider()) {
@@ -172,6 +202,7 @@ class NavWebViewClient(
         onSslStatusChanged(tabId, false)
         onLoadingChanged(tabId, true)
         onUrlUpdated(tabId, safeUrl, view.canGoBack(), view.canGoForward())
+        injectTapHintTracker(view)
         lifecycleObservers.forEach { it.onPageStarted(tabId, view, safeUrl) }
     }
 
@@ -181,6 +212,7 @@ class NavWebViewClient(
         onLoadingChanged(tabId, false)
         if (safeUrl == "about:blank") return
         onUrlUpdated(tabId, safeUrl, view.canGoBack(), view.canGoForward())
+        injectTapHintTracker(view)
 
         // Persist session cookies immediately for NIC/RTPS redirects in non-incognito tabs
         if (!isIncognito) {
@@ -210,6 +242,40 @@ class NavWebViewClient(
         lifecycleObservers.forEach { it.onPageFinished(tabId, view, safeUrl) }
     }
 
+    private fun injectTapHintTracker(view: WebView) {
+        val js = """
+            (function() {
+              if (window.__navaiTapTrackerInstalled) return;
+              window.__navaiTapTrackerInstalled = true;
+              var reportTap = function(e) {
+                try {
+                  var bridge = window.__navaiLinkHint;
+                  if (!bridge || typeof bridge.onTap !== 'function') return;
+                  var el = e.target;
+                  var targetEl = el && el.closest
+                    ? el.closest('a[href], [data-href], [data-url], [role="link"]')
+                    : null;
+                  if (!targetEl) return;
+                  var rawHref = targetEl.href
+                    || targetEl.getAttribute('href')
+                    || targetEl.getAttribute('data-href')
+                    || targetEl.getAttribute('data-url')
+                    || '';
+                  if (!rawHref || rawHref.charAt(0) === '#' || /^javascript:/i.test(rawHref)) return;
+                  var resolved = new URL(rawHref, location.href).href;
+                  if (/^https?:\/\//i.test(resolved)) {
+                    bridge.onTap(resolved);
+                  }
+                } catch(_) {}
+              };
+              document.addEventListener('pointerdown', reportTap, { capture: true, passive: true });
+              document.addEventListener('touchstart', reportTap, { capture: true, passive: true });
+              document.addEventListener('click', reportTap, { capture: true, passive: true });
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
+    }
+
     override fun onReceivedError(
         view: WebView,
         request: WebResourceRequest,
@@ -219,20 +285,29 @@ class NavWebViewClient(
         if (!request.isForMainFrame) return
         val failedUrl = request.url?.toString().orEmpty()
         if (failedUrl.isBlank() || failedUrl == "about:blank") return
+        val errorCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error.errorCode else 0
         val errorDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             error.description?.toString() ?: "Unable to connect"
         } else {
             "Unable to connect"
         }
-        // Skip aborted navigations (e.g., user tapped another link quickly before previous load settled)
-        if (errorDesc.contains("ERR_ABORTED", ignoreCase = true) ||
-            errorDesc.contains("ERR_BLOCKED_BY_CLIENT", ignoreCase = true)
+        // Skip aborted / cancelled redirect preflights so they never blank out loaded pages
+        if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && errorCode == ERROR_UNKNOWN) ||
+            errorDesc.contains("ERR_ABORTED", ignoreCase = true) ||
+            errorDesc.contains("ERR_BLOCKED_BY_CLIENT", ignoreCase = true) ||
+            errorDesc.contains("ERR_CACHE_MISS", ignoreCase = true)
         ) {
             onLoadingChanged(tabId, false)
             return
         }
         onLoadingChanged(tabId, false)
-        // Render a clean Cyan-Blue offline/retry screen instead of leaving a dead white page
+        // Render a theme-aware Cyan-Blue offline/retry screen with both Try Again + Home buttons
+        val isDarkErrorCard = forceDarkProvider() || isIncognito
+        val bgHex = if (isDarkErrorCard) "#071A26" else "#F8FAFC"
+        val cardHex = if (isDarkErrorCard) "#0D2737" else "#FFFFFF"
+        val textHex = if (isDarkErrorCard) "#E6F7FF" else "#0F172A"
+        val mutedHex = if (isDarkErrorCard) "#B8DCEB" else "#475569"
+        val borderRgba = if (isDarkErrorCard) "rgba(0,212,255,.35)" else "#BAE6FD"
         val safeUrlHtml = failedUrl
             .replace("&", "&amp;")
             .replace("<", "&lt;")
@@ -245,16 +320,21 @@ class NavWebViewClient(
         val retryHtml = """
             <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
             <style>
-              body{font-family:system-ui,-apple-system,sans-serif;background:#071A26;color:#E6F7FF;margin:0;padding:32px 20px;display:flex;align-items:center;justify-content:center;min-height:85vh;}
-              .card{max-width:420px;width:100%;background:#0D2737;border:1px solid rgba(0,212,255,.35);border-radius:18px;padding:24px;text-align:center;}
-              h2{margin:0 0 8px;color:#38BDF8;font-size:20px;}
-              p{margin:8px 0;color:#B8DCEB;font-size:14px;line-height:1.5;word-break:break-word;}
-              .btn{display:inline-block;margin-top:16px;padding:12px 24px;background:#0284C7;color:#fff;border:none;border-radius:12px;font-size:15px;font-weight:600;text-decoration:none;}
+              body{font-family:system-ui,-apple-system,sans-serif;background:$bgHex;color:$textHex;margin:0;padding:32px 20px;display:flex;align-items:center;justify-content:center;min-height:85vh;}
+              .card{max-width:420px;width:100%;background:$cardHex;border:1px solid $borderRgba;border-radius:18px;padding:24px;text-align:center;box-shadow:0 12px 32px rgba(2,132,199,.12);}
+              h2{margin:0 0 8px;color:#0284C7;font-size:20px;}
+              p{margin:8px 0;color:$mutedHex;font-size:14px;line-height:1.5;word-break:break-word;}
+              .actions{display:flex;gap:10px;justify-content:center;margin-top:16px;flex-wrap:wrap;}
+              .btn{display:inline-block;padding:11px 20px;background:#0284C7;color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:600;text-decoration:none;}
+              .btn-secondary{background:transparent;color:#0284C7;border:1px solid #0284C7;}
             </style></head><body><div class="card">
               <h2>Page couldn't load</h2>
               <p>$safeDescHtml</p>
               <p style="font-size:12px;opacity:.75;">$safeUrlHtml</p>
-              <a class="btn" href="$safeUrlHtml">Try Again</a>
+              <div class="actions">
+                <a class="btn" href="$safeUrlHtml">Try Again</a>
+                <a class="btn btn-secondary" href="navai://home">Home</a>
+              </div>
             </div></body></html>
         """.trimIndent()
         view.loadDataWithBaseURL(failedUrl, retryHtml, "text/html", "UTF-8", failedUrl)

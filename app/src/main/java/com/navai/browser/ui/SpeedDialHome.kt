@@ -263,20 +263,13 @@ fun SpeedDialHome(
                         )
                         .padding(vertical = 6.dp, horizontal = 4.dp)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(item.accentHex))
-                    ) {
-                        Text(
-                            text = item.shortCode.take(2).uppercase(),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
-                    }
+                    SiteFavicon(
+                        url = item.url,
+                        label = item.title,
+                        size = 50.dp,
+                        cornerRadius = 16.dp,
+                        badgeColorHex = item.accentHex
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = item.title,
@@ -508,20 +501,13 @@ private fun AddToStartPageSheet(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp)
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(site.accentHex))
-                                    ) {
-                                        Text(
-                                            text = site.shortCode,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp
-                                        )
-                                    }
+                                    SiteFavicon(
+                                        url = site.url,
+                                        label = site.title,
+                                        size = 36.dp,
+                                        cornerRadius = 10.dp,
+                                        badgeColorHex = site.accentHex
+                                    )
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
                                         text = site.title,

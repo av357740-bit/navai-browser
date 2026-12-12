@@ -10,6 +10,7 @@ import {
   WebContentsView
 } from 'electron';
 import * as crypto from 'node:crypto';
+import * as dns from 'node:dns';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import WebSocket from 'ws';
@@ -18,16 +19,27 @@ interface DesktopTab {
   id: string;
   title: string;
   url: string;
+  faviconUrl?: string;
   isIncognito: boolean;
   isLoading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
 }
 
+interface SpeedDialRecord {
+  id: string;
+  title: string;
+  url: string;
+  shortCode: string;
+  accentBg: string;
+  faviconUrl?: string;
+}
+
 interface BookmarkRecord {
   id: string;
   title: string;
   url: string;
+  faviconUrl?: string;
   createdAt: number;
 }
 
@@ -35,6 +47,7 @@ interface HistoryRecord {
   id: string;
   title: string;
   url: string;
+  faviconUrl?: string;
   visitedAt: number;
 }
 
@@ -95,6 +108,9 @@ interface StoredConfig {
   bridgeUrl: string;
   searchEngineId: string;
   adBlockEnabled: boolean;
+  alwaysUseHttps: boolean;
+  stopAppRedirects: boolean;
+  saveHistoryEnabled: boolean;
   blockedAdsCount: number;
   defaultConnectorId: string;
   connectors: SavedConnector[];
@@ -103,10 +119,22 @@ interface StoredConfig {
   history: HistoryRecord[];
   downloads: DownloadRecord[];
   cosmeticRules: CosmeticRuleRecord[];
+  speedDial: SpeedDialRecord[];
 }
 
 const DEFAULT_BRIDGE_URL = 'https://navai-mcp-bridge.workers.dev';
 const HOME_URL = 'navai://home';
+
+const DEFAULT_PC_SPEED_DIAL: SpeedDialRecord[] = [
+  { id: 'sd-google', title: 'Google', url: 'https://www.google.com', shortCode: 'GO', accentBg: '#1A73E8' },
+  { id: 'sd-ddg', title: 'DuckDuckGo', url: 'https://duckduckgo.com', shortCode: 'DD', accentBg: '#DE5833' },
+  { id: 'sd-wiki', title: 'Wikipedia', url: 'https://en.wikipedia.org', shortCode: 'WK', accentBg: '#3366CC' },
+  { id: 'sd-rtps', title: 'RTPS Bihar', url: 'https://serviceonline.bihar.gov.in/', shortCode: 'RT', accentBg: '#0F766E' },
+  { id: 'sd-ssc', title: 'SSC Portal', url: 'https://ssc.gov.in/', shortCode: 'SS', accentBg: '#1D4ED8' },
+  { id: 'sd-irctc', title: 'Railways', url: 'https://www.irctc.co.in/', shortCode: 'IR', accentBg: '#B45309' },
+  { id: 'sd-nsp', title: 'NSP Portal', url: 'https://scholarships.gov.in/', shortCode: 'NS', accentBg: '#047857' },
+  { id: 'sd-digi', title: 'DigiLocker', url: 'https://www.digilocker.gov.in/', shortCode: 'DL', accentBg: '#4338CA' }
+];
 
 const SEARCH_ENGINES: Record<string, { id: string; name: string; searchTemplate: string }> = {
   google: { id: 'google', name: 'Google', searchTemplate: 'https://www.google.com/search?q=' },
@@ -187,6 +215,9 @@ function loadConfig(): StoredConfig {
           bridgeUrl: parsed.bridgeUrl || DEFAULT_BRIDGE_URL,
           searchEngineId: parsed.searchEngineId || 'google',
           adBlockEnabled: parsed.adBlockEnabled !== false,
+          alwaysUseHttps: parsed.alwaysUseHttps !== false,
+          stopAppRedirects: parsed.stopAppRedirects !== false,
+          saveHistoryEnabled: parsed.saveHistoryEnabled !== false,
           blockedAdsCount: Number(parsed.blockedAdsCount || 0),
           defaultConnectorId: parsed.defaultConnectorId || '',
           connectors: Array.isArray(parsed.connectors) ? parsed.connectors : [],
@@ -194,7 +225,11 @@ function loadConfig(): StoredConfig {
           bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
           history: Array.isArray(parsed.history) ? parsed.history : [],
           downloads: Array.isArray(parsed.downloads) ? parsed.downloads : [],
-          cosmeticRules: Array.isArray(parsed.cosmeticRules) ? parsed.cosmeticRules : []
+          cosmeticRules: Array.isArray(parsed.cosmeticRules) ? parsed.cosmeticRules : [],
+          speedDial:
+            Array.isArray(parsed.speedDial) && parsed.speedDial.length > 0
+              ? parsed.speedDial
+              : DEFAULT_PC_SPEED_DIAL
         };
       }
     } catch {
@@ -207,6 +242,9 @@ function loadConfig(): StoredConfig {
     bridgeUrl: DEFAULT_BRIDGE_URL,
     searchEngineId: 'google',
     adBlockEnabled: true,
+    alwaysUseHttps: true,
+    stopAppRedirects: true,
+    saveHistoryEnabled: true,
     blockedAdsCount: 0,
     defaultConnectorId: '',
     connectors: [],
@@ -221,7 +259,8 @@ function loadConfig(): StoredConfig {
     ],
     history: [],
     downloads: [],
-    cosmeticRules: []
+    cosmeticRules: [],
+    speedDial: DEFAULT_PC_SPEED_DIAL
   };
   saveConfig(initial);
   return initial;
@@ -332,12 +371,70 @@ function normalizeAndValidateHttpsHost(rawHost: string): { ok: true; host: strin
   return { ok: true, host: clean };
 }
 
+function unwrapSearchRedirectUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname;
+    if (host.includes('google.') && (pathname === '/url' || pathname.startsWith('/url/'))) {
+      const target = parsed.searchParams.get('q') || parsed.searchParams.get('url');
+      if (target && /^https?:\/\//i.test(target)) return target;
+    }
+    if (host.includes('google.') && pathname.startsWith('/amp/s/')) {
+      const ampRest = pathname.slice('/amp/s/'.length);
+      if (ampRest.includes('.')) {
+        return `https://${ampRest}${parsed.search}${parsed.hash}`;
+      }
+    }
+    if (host.includes('duckduckgo.com') && pathname.startsWith('/l/')) {
+      const target = parsed.searchParams.get('uddg');
+      if (target && /^https?:\/\//i.test(target)) return target;
+    }
+    if (host.includes('search.yahoo.') && trimmed.includes('/RU=')) {
+      const encoded = trimmed.split('/RU=')[1]?.split('/')[0];
+      if (encoded) {
+        const decoded = decodeURIComponent(encoded);
+        if (/^https?:\/\//i.test(decoded)) return decoded;
+      }
+    }
+    if (host.endsWith('bing.com') && pathname.startsWith('/ck/a')) {
+      const rawU = parsed.searchParams.get('u');
+      if (rawU && rawU.startsWith('a1') && rawU.length > 4) {
+        const b64 = rawU.slice(2).replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+        const decoded = Buffer.from(padded, 'base64').toString('utf8');
+        if (/^https?:\/\//i.test(decoded)) return decoded;
+      }
+    }
+  } catch {
+    return trimmed;
+  }
+  return trimmed;
+}
+
+function upgradeToHttpsIfEnabled(url: string, alwaysHttps: boolean): string {
+  if (!alwaysHttps || !/^http:\/\//i.test(url)) return url;
+  try {
+    const parsed = new URL(url);
+    const h = parsed.hostname.toLowerCase();
+    if (h === 'localhost' || h.startsWith('127.') || h.startsWith('192.168.') || h.startsWith('10.')) {
+      return url;
+    }
+    parsed.protocol = 'https:';
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
 function resolveUserNavigation(input: string, searchEngineId: string): string {
-  const trimmed = input.trim();
+  const trimmed = unwrapSearchRedirectUrl(input.trim());
   if (!trimmed || trimmed === HOME_URL || trimmed === 'about:blank') return HOME_URL;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return upgradeToHttpsIfEnabled(trimmed, config?.alwaysUseHttps !== false);
   if (!/\s/.test(trimmed) && (trimmed.includes('.') || trimmed.startsWith('localhost'))) {
-    return `https://${trimmed}`;
+    return upgradeToHttpsIfEnabled(`https://${trimmed}`, config?.alwaysUseHttps !== false);
   }
   const engine = SEARCH_ENGINES[searchEngineId] || SEARCH_ENGINES.google;
   return `${engine.searchTemplate}${encodeURIComponent(trimmed)}`;
@@ -394,6 +491,9 @@ function serializeState() {
     activeTabId,
     searchEngineId: config.searchEngineId,
     adBlockEnabled: config.adBlockEnabled,
+    alwaysUseHttps: config.alwaysUseHttps,
+    stopAppRedirects: config.stopAppRedirects,
+    saveHistoryEnabled: config.saveHistoryEnabled,
     blockedAdsCount: config.blockedAdsCount,
     bridgeUrl: config.bridgeUrl,
     deviceId: config.deviceId,
@@ -411,6 +511,7 @@ function serializeState() {
     bookmarks: config.bookmarks,
     history: config.history.slice(0, 100),
     downloads: config.downloads.slice(0, 50),
+    speedDial: config.speedDial,
     dailyQuotaUsed,
     dailyQuotaLimit
   };
@@ -479,20 +580,58 @@ function attachAdBlockToSession(targetSession: any): void {
   );
 }
 
-function recordHistoryVisit(title: string, url: string, isIncognito: boolean): void {
-  if (isIncognito || !url || url === HOME_URL || url.startsWith('about:')) return;
+function recordHistoryVisit(title: string, url: string, isIncognito: boolean, faviconUrl?: string): void {
+  if (isIncognito || !config.saveHistoryEnabled || !url || url === HOME_URL || url.startsWith('about:') || url.startsWith('data:')) return;
   const last = config.history[0];
-  if (last && last.url === url && Date.now() - last.visitedAt < 5000) return;
+  if (last && last.url === url && Date.now() - last.visitedAt < 5000) {
+    if (faviconUrl && !last.faviconUrl) {
+      last.faviconUrl = faviconUrl;
+      saveConfig(config);
+    }
+    return;
+  }
   config.history = [
     {
       id: 'hist_' + crypto.randomBytes(4).toString('hex'),
       title: title || url,
       url,
+      faviconUrl,
       visitedAt: Date.now()
     },
     ...config.history.slice(0, 199)
   ];
   saveConfig(config);
+}
+
+function escapeHtmlAttr(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildLoadErrorHtml(failedUrl: string, errorCode: number, errorDescription: string): string {
+  const safeUrl = escapeHtmlAttr(failedUrl);
+  const safeDesc = escapeHtmlAttr(errorDescription || 'Page failed to load');
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+    body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#071a26;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;}
+    .card{max-width:460px;width:100%;background:#0f2433;border:1px solid rgba(56,189,248,0.35);border-radius:18px;padding:24px;box-shadow:0 16px 40px rgba(0,0,0,0.35);}
+    h2{margin:0 0 8px;font-size:18px;color:#38bdf8;}
+    p{margin:0 0 12px;font-size:13px;line-height:1.5;color:#cbd5e1;word-break:break-word;}
+    .code{font-family:monospace;font-size:11px;color:#94a3b8;margin-bottom:16px;}
+    .actions{display:flex;gap:10px;flex-wrap:wrap;}
+    a.btn{display:inline-block;padding:9px 16px;border-radius:10px;background:#0284c7;color:#fff;text-decoration:none;font-size:13px;font-weight:600;}
+    a.btn.secondary{background:#1e293b;border:1px solid rgba(148,163,184,0.4);}
+  </style></head><body><div class="card">
+    <h2>Connection interrupted</h2>
+    <p>${safeDesc}</p>
+    <p class="code">Code ${errorCode} · ${safeUrl}</p>
+    <div class="actions">
+      <a class="btn" href="${safeUrl}">Retry Page</a>
+      <a class="btn secondary" href="navai://home">Back to Home</a>
+    </div>
+  </div></body></html>`;
 }
 
 function createTab(opts: { url?: string; isIncognito?: boolean } = {}): DesktopTab {
@@ -528,7 +667,7 @@ function createTab(opts: { url?: string; isIncognito?: boolean } = {}): DesktopT
   const wc = view.webContents;
   const syncFromWc = () => {
     const currentUrl = wc.getURL();
-    if (currentUrl && !currentUrl.startsWith('about:blank')) {
+    if (currentUrl && !currentUrl.startsWith('about:blank') && !currentUrl.startsWith('data:text/html')) {
       tab.url = currentUrl;
     }
     const title = wc.getTitle();
@@ -550,7 +689,7 @@ function createTab(opts: { url?: string; isIncognito?: boolean } = {}): DesktopT
   wc.on('did-stop-loading', () => {
     tab.isLoading = false;
     syncFromWc();
-    recordHistoryVisit(tab.title, tab.url, tab.isIncognito);
+    recordHistoryVisit(tab.title, tab.url, tab.isIncognito, tab.faviconUrl);
   });
 
   wc.on('page-title-updated', (_event: unknown, title: string) => {
@@ -558,6 +697,68 @@ function createTab(opts: { url?: string; isIncognito?: boolean } = {}): DesktopT
       tab.title = title;
       broadcastState();
     }
+  });
+
+  wc.on('page-favicon-updated', (_event: unknown, favicons: string[]) => {
+    const iconUrl = Array.isArray(favicons) ? favicons.find((f) => typeof f === 'string' && /^https?:\/\//i.test(f)) : undefined;
+    if (!iconUrl) return;
+    tab.faviconUrl = iconUrl;
+    try {
+      const host = new URL(tab.url).hostname.replace(/^www\./, '').toLowerCase();
+      let changed = false;
+      for (const sd of config.speedDial) {
+        try {
+          if (new URL(sd.url).hostname.replace(/^www\./, '').toLowerCase() === host && sd.faviconUrl !== iconUrl) {
+            sd.faviconUrl = iconUrl;
+            changed = true;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      for (const bm of config.bookmarks) {
+        try {
+          if (new URL(bm.url).hostname.replace(/^www\./, '').toLowerCase() === host && bm.faviconUrl !== iconUrl) {
+            bm.faviconUrl = iconUrl;
+            changed = true;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (changed) saveConfig(config);
+    } catch {
+      // ignore
+    }
+    broadcastState();
+  });
+
+  wc.on('will-navigate', (event: { preventDefault?: () => void }, navUrl: string) => {
+    const trimmedNav = (navUrl || '').trim();
+    if (trimmedNav === HOME_URL) {
+      event.preventDefault?.();
+      navigateActiveTab(HOME_URL);
+      return;
+    }
+    const lowerNav = trimmedNav.toLowerCase();
+    if (config.stopAppRedirects && !lowerNav.startsWith('http://') && !lowerNav.startsWith('https://') && !lowerNav.startsWith('about:') && !lowerNav.startsWith('data:') && !lowerNav.startsWith('blob:')) {
+      event.preventDefault?.();
+      return;
+    }
+    const unwrapped = upgradeToHttpsIfEnabled(unwrapSearchRedirectUrl(trimmedNav), config.alwaysUseHttps);
+    if (unwrapped && unwrapped !== navUrl) {
+      event.preventDefault?.();
+      void wc.loadURL(unwrapped);
+    }
+  });
+
+  wc.on('did-fail-load', (_event: unknown, errorCode: number, errorDescription: string, validatedURL: string, isMainFrame: boolean) => {
+    if (!isMainFrame || errorCode === -3 || errorCode === 0) return;
+    if (!validatedURL || validatedURL.startsWith('data:')) return;
+    tab.isLoading = false;
+    broadcastState();
+    const html = buildLoadErrorHtml(validatedURL, errorCode, errorDescription);
+    void wc.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
   });
 
   wc.on('did-navigate', syncFromWc);
@@ -629,8 +830,18 @@ function createTab(opts: { url?: string; isIncognito?: boolean } = {}): DesktopT
   });
 
   wc.setWindowOpenHandler(({ url }: { url: string }) => {
-    if (url && /^https?:\/\//i.test(url)) {
-      createTab({ url, isIncognito: tab.isIncognito });
+    const trimmed = (url || '').trim();
+    if (trimmed === HOME_URL) {
+      navigateActiveTab(HOME_URL);
+      return { action: 'deny' };
+    }
+    const lower = trimmed.toLowerCase();
+    if (config.stopAppRedirects && !lower.startsWith('http://') && !lower.startsWith('https://') && !lower.startsWith('about:')) {
+      return { action: 'deny' };
+    }
+    const unwrapped = upgradeToHttpsIfEnabled(unwrapSearchRedirectUrl(trimmed), config.alwaysUseHttps);
+    if (unwrapped && unwrapped !== 'about:blank' && /^https?:\/\//i.test(unwrapped)) {
+      createTab({ url: unwrapped, isIncognito: tab.isIncognito });
     }
     return { action: 'deny' };
   });
@@ -1135,9 +1346,36 @@ function createWindow(): void {
   createTab({ url: HOME_URL, isIncognito: false });
 }
 
+function warmUpDesktopHosts(): void {
+  try {
+    const hosts = new Set<string>();
+    const activeEngine = SEARCH_ENGINES[config.searchEngineId] || SEARCH_ENGINES.google;
+    hosts.add(new URL(activeEngine.searchTemplate).hostname);
+    for (const sd of (config.speedDial || []).slice(0, 6)) {
+      try {
+        hosts.add(new URL(sd.url).hostname);
+      } catch {
+        // ignore invalid shortcut host
+      }
+    }
+    for (const host of hosts) {
+      if (!host) continue;
+      dns.lookup(host, () => undefined);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1600);
+      void fetch(`https://${host}/`, { method: 'HEAD', signal: controller.signal })
+        .catch(() => undefined)
+        .finally(() => clearTimeout(timer));
+    }
+  } catch {
+    // non-fatal preconnect warmup
+  }
+}
+
 app.whenReady().then(() => {
   config = loadConfig();
   createWindow();
+  warmUpDesktopHosts();
 
   ipcMain.handle('navai:get-state', () => serializeState());
   ipcMain.handle('navai:new-tab', (_e: unknown, opts: { url?: string; isIncognito?: boolean }) => createTab(opts || {}));
@@ -1187,7 +1425,13 @@ app.whenReady().then(() => {
       return { bookmarked: false };
     }
     config.bookmarks = [
-      { id: 'bm_' + crypto.randomBytes(4).toString('hex'), title: tab.title || tab.url, url: tab.url, createdAt: Date.now() },
+      {
+        id: 'bm_' + crypto.randomBytes(4).toString('hex'),
+        title: tab.title || tab.url,
+        url: tab.url,
+        faviconUrl: tab.faviconUrl,
+        createdAt: Date.now()
+      },
       ...config.bookmarks
     ];
     saveConfig(config);
@@ -1201,10 +1445,119 @@ app.whenReady().then(() => {
     broadcastState();
   });
 
+  ipcMain.handle('navai:add-speed-dial', (_e: unknown, payload: { title?: string; url?: string }) => {
+    const cleanTitle = String(payload?.title || '').trim();
+    const resolvedUrl = resolveUserNavigation(String(payload?.url || ''), config.searchEngineId);
+    if (!cleanTitle || resolvedUrl === HOME_URL) {
+      return { ok: false, error: 'Title and valid URL are required.' };
+    }
+    const item: SpeedDialRecord = {
+      id: 'sd_' + crypto.randomBytes(4).toString('hex'),
+      title: cleanTitle.slice(0, 40),
+      url: resolvedUrl,
+      shortCode: cleanTitle.slice(0, 2).toUpperCase() || 'NA',
+      accentBg: '#0E7490'
+    };
+    config.speedDial = [...config.speedDial, item];
+    saveConfig(config);
+    broadcastState();
+    return { ok: true, item };
+  });
+
+  ipcMain.handle('navai:update-speed-dial', (_e: unknown, payload: { id?: string; title?: string; url?: string }) => {
+    const cleanTitle = String(payload?.title || '').trim();
+    const resolvedUrl = resolveUserNavigation(String(payload?.url || ''), config.searchEngineId);
+    if (!payload?.id || !cleanTitle || resolvedUrl === HOME_URL) {
+      return { ok: false, error: 'Title and valid URL are required.' };
+    }
+    config.speedDial = config.speedDial.map((item) =>
+      item.id === payload.id
+        ? {
+            ...item,
+            title: cleanTitle.slice(0, 40),
+            url: resolvedUrl,
+            shortCode: cleanTitle.slice(0, 2).toUpperCase() || item.shortCode,
+            faviconUrl: item.url === resolvedUrl ? item.faviconUrl : undefined
+          }
+        : item
+    );
+    saveConfig(config);
+    broadcastState();
+    return { ok: true };
+  });
+
+  ipcMain.handle('navai:delete-speed-dial', (_e: unknown, id: string) => {
+    config.speedDial = config.speedDial.filter((s) => s.id !== id);
+    saveConfig(config);
+    broadcastState();
+    return { ok: true };
+  });
+
   ipcMain.handle('navai:clear-history', () => {
     config.history = [];
     saveConfig(config);
     broadcastState();
+  });
+
+  ipcMain.handle('navai:update-settings', (_e: unknown, payload: Partial<Pick<StoredConfig, 'searchEngineId' | 'adBlockEnabled' | 'alwaysUseHttps' | 'stopAppRedirects' | 'saveHistoryEnabled' | 'bridgeUrl'>>) => {
+    if (payload.searchEngineId && SEARCH_ENGINES[payload.searchEngineId]) {
+      config.searchEngineId = payload.searchEngineId;
+    }
+    if (typeof payload.adBlockEnabled === 'boolean') config.adBlockEnabled = payload.adBlockEnabled;
+    if (typeof payload.alwaysUseHttps === 'boolean') config.alwaysUseHttps = payload.alwaysUseHttps;
+    if (typeof payload.stopAppRedirects === 'boolean') config.stopAppRedirects = payload.stopAppRedirects;
+    if (typeof payload.saveHistoryEnabled === 'boolean') config.saveHistoryEnabled = payload.saveHistoryEnabled;
+    if (typeof payload.bridgeUrl === 'string' && payload.bridgeUrl.trim()) {
+      const normalized = normalizeBridgeHttpUrl(payload.bridgeUrl);
+      if (isHostAllowedForBridge(normalized)) {
+        config.bridgeUrl = normalized;
+      }
+    }
+    saveConfig(config);
+    broadcastState();
+    return { ok: true };
+  });
+
+  ipcMain.handle('navai:clear-browsing-data', async (_e: unknown, scope: 'history' | 'cookies' | 'cache' | 'all') => {
+    const sessions = [
+      session.defaultSession,
+      session.fromPartition ? session.fromPartition('persist:navai-main') : null
+    ].filter(Boolean);
+
+    if (scope === 'history' || scope === 'all') {
+      config.history = [];
+      saveConfig(config);
+    }
+    for (const target of sessions) {
+      try {
+        if ((scope === 'cache' || scope === 'all') && typeof target.clearCache === 'function') {
+          await target.clearCache();
+        }
+        if ((scope === 'cookies' || scope === 'all') && typeof target.clearStorageData === 'function') {
+          await target.clearStorageData({
+            storages: scope === 'cookies' ? ['cookies'] : ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage']
+          });
+        }
+      } catch {
+        // continue cleaning remaining partitions
+      }
+    }
+    broadcastState();
+    return { ok: true, scope };
+  });
+
+  ipcMain.handle('navai:export-bookmarks', () => {
+    const payload = JSON.stringify(
+      {
+        exportedAt: new Date().toISOString(),
+        browser: 'NavAI Browser Desktop',
+        bookmarks: config.bookmarks
+      },
+      null,
+      2
+    );
+    clipboard.writeText(payload);
+    return { ok: true, count: config.bookmarks.length, json: payload };
   });
 
   ipcMain.handle('navai:open-download', (_e: unknown, savePath: string) => {

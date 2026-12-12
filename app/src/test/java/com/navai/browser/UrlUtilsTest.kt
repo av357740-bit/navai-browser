@@ -91,4 +91,65 @@ class UrlUtilsTest {
         assertFalse(desktopUa.contains("Mobile"))
         assertFalse(desktopUa.contains("; wv"))
     }
+
+    @Test
+    fun unwrapSearchRedirectUrl_decodesGoogleDuckDuckGoYahooAndBing() {
+        assertEquals(
+            "https://serviceonline.bihar.gov.in/login",
+            UrlUtils.unwrapSearchRedirectUrl(
+                "https://www.google.com/url?q=https%3A%2F%2Fserviceonline.bihar.gov.in%2Flogin&sa=U&ved=2ah"
+            )
+        )
+        assertEquals(
+            "https://en.wikipedia.org/wiki/India",
+            UrlUtils.unwrapSearchRedirectUrl(
+                "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fen.wikipedia.org%2Fwiki%2FIndia&rut=123"
+            )
+        )
+        assertEquals(
+            "https://ssc.gov.in/",
+            UrlUtils.unwrapSearchRedirectUrl(
+                "https://r.search.yahoo.com/_ylt=Awr/RV=2/RE=17/RO=10/RU=https%3a%2f%2fssc.gov.in%2f/RK=2/RS=x"
+            )
+        )
+        assertEquals(
+            "https://example.com",
+            UrlUtils.unwrapSearchRedirectUrl(
+                "https://www.bing.com/ck/a?!&&p=123&u=a1aHR0cHM6Ly9leGFtcGxlLmNvbQ&ntb=1"
+            )
+        )
+        // Must ignore non-http dangerous schemes inside redirect params
+        val unsafe = "https://www.google.com/url?q=javascript%3Aalert(1)"
+        assertEquals(unsafe, UrlUtils.unwrapSearchRedirectUrl(unsafe))
+    }
+
+    @Test
+    fun extractRootDomainAndFaviconCandidates_workForCustomAndDefaultSites() {
+        assertEquals("ssc.gov.in", UrlUtils.extractRootDomain("https://www.ssc.gov.in/portal"))
+        assertEquals("youtube.com", UrlUtils.extractRootDomain("youtube.com/watch?v=123"))
+        assertEquals("", UrlUtils.extractRootDomain(BrandConfig.HOME_URI))
+        assertEquals("", UrlUtils.extractRootDomain("about:blank"))
+
+        val candidates = UrlUtils.buildFaviconCandidates("https://www.irctc.co.in/nget")
+        assertEquals(3, candidates.size)
+        assertEquals("https://www.google.com/s2/favicons?domain=irctc.co.in&sz=128", candidates[0])
+        assertEquals("https://icons.duckduckgo.com/ip3/irctc.co.in.ico", candidates[1])
+        assertEquals("https://irctc.co.in/favicon.ico", candidates[2])
+    }
+
+    @Test
+    fun unwrapSearchRedirectUrl_decodesGoogleAmpWrapper() {
+        assertEquals(
+            "https://example.org/news/bihar-results",
+            UrlUtils.unwrapSearchRedirectUrl("https://www.google.com/amp/s/example.org/news/bihar-results")
+        )
+    }
+
+    @Test
+    fun upgradeToHttpsIfEnabled_upgradesPublicSitesOnly() {
+        assertEquals("https://ssc.gov.in/login", UrlUtils.upgradeToHttpsIfEnabled("http://ssc.gov.in/login", true))
+        assertEquals("http://localhost:3000/api", UrlUtils.upgradeToHttpsIfEnabled("http://localhost:3000/api", true))
+        assertEquals("http://192.168.1.5/admin", UrlUtils.upgradeToHttpsIfEnabled("http://192.168.1.5/admin", true))
+        assertEquals("http://ssc.gov.in/login", UrlUtils.upgradeToHttpsIfEnabled("http://ssc.gov.in/login", false))
+    }
 }

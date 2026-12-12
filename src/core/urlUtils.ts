@@ -139,3 +139,123 @@ export function buildDesktopUserAgent(defaultUa: string): string {
   const chromeVersion = match?.[1] ?? '131.0.0.0';
   return `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
 }
+
+function isHttpUrl(candidate: string | null | undefined): candidate is string {
+  if (!candidate) return false;
+  return /^https?:\/\//i.test(candidate.trim());
+}
+
+export function unwrapSearchRedirectUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname;
+
+    if (host.includes('google.') && (path === '/url' || path.startsWith('/url/'))) {
+      const target = parsed.searchParams.get('q') || parsed.searchParams.get('url');
+      if (isHttpUrl(target)) return target;
+    }
+
+    if (host.includes('google.') && path.startsWith('/amp/s/')) {
+      const ampRest = path.slice('/amp/s/'.length);
+      if (ampRest.includes('.')) {
+        return `https://${ampRest}${parsed.search}${parsed.hash}`;
+      }
+    }
+
+    if (host.includes('duckduckgo.com') && path.startsWith('/l/')) {
+      const target = parsed.searchParams.get('uddg');
+      if (isHttpUrl(target)) return target;
+    }
+
+    if (host.includes('search.yahoo.') && trimmed.includes('/RU=')) {
+      const encoded = trimmed.split('/RU=')[1]?.split('/')[0];
+      if (encoded) {
+        const decoded = decodeURIComponent(encoded);
+        if (isHttpUrl(decoded)) return decoded;
+      }
+    }
+
+    if (host.endsWith('bing.com') && path.startsWith('/ck/a')) {
+      const rawU = parsed.searchParams.get('u');
+      if (rawU && rawU.startsWith('a1') && rawU.length > 4) {
+        const b64 = rawU.slice(2).replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+        const decoded =
+          typeof atob === 'function'
+            ? atob(padded)
+            : Buffer.from(padded, 'base64').toString('utf8');
+        if (isHttpUrl(decoded)) return decoded;
+      }
+    }
+  } catch {
+    return trimmed;
+  }
+  return trimmed;
+}
+
+export function upgradeToHttpsIfEnabled(url: string, alwaysUseHttps: boolean): string {
+  if (!alwaysUseHttps || !/^http:\/\//i.test(url)) return url;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host.startsWith('127.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('10.')
+    ) {
+      return url;
+    }
+    parsed.protocol = 'https:';
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
+export function extractRootDomain(url: string): string {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('navai://') ||
+    lower.startsWith('about:') ||
+    lower.startsWith('file://') ||
+    lower.startsWith('content://') ||
+    lower.startsWith('javascript:') ||
+    lower.startsWith('data:')
+  ) {
+    return '';
+  }
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    return new URL(withScheme).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+export function getFaviconUrl(url: string, size = 64): string {
+  const domain = extractRootDomain(url);
+  if (!domain || !domain.includes('.')) return '';
+  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=${size}`;
+}
+
+export function getFaviconFallbackUrl(url: string): string {
+  const domain = extractRootDomain(url);
+  if (!domain || !domain.includes('.')) return '';
+  return `https://icons.duckduckgo.com/ip3/${encodeURIComponent(domain)}.ico`;
+}
+
+export function getFaviconCandidates(url: string, size = 64): string[] {
+  const domain = extractRootDomain(url);
+  if (!domain || !domain.includes('.')) return [];
+  return [
+    `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=${size}`,
+    `https://${domain}/favicon.ico`,
+    `https://icons.duckduckgo.com/ip3/${encodeURIComponent(domain)}.ico`,
+  ];
+}

@@ -2,16 +2,27 @@ interface TabInfo {
   id: string;
   title: string;
   url: string;
+  faviconUrl?: string;
   isIncognito: boolean;
   isLoading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
 }
 
+interface SpeedDialInfo {
+  id: string;
+  title: string;
+  url: string;
+  shortCode: string;
+  accentBg: string;
+  faviconUrl?: string;
+}
+
 interface BookmarkInfo {
   id: string;
   title: string;
   url: string;
+  faviconUrl?: string;
   createdAt: number;
 }
 
@@ -19,6 +30,7 @@ interface HistoryInfo {
   id: string;
   title: string;
   url: string;
+  faviconUrl?: string;
   visitedAt: number;
 }
 
@@ -64,6 +76,9 @@ interface DesktopState {
   activeTabId: string;
   searchEngineId: string;
   adBlockEnabled: boolean;
+  alwaysUseHttps?: boolean;
+  stopAppRedirects?: boolean;
+  saveHistoryEnabled?: boolean;
   blockedAdsCount: number;
   bridgeUrl: string;
   bridgeStatus: string;
@@ -77,6 +92,7 @@ interface DesktopState {
   bookmarks: BookmarkInfo[];
   history: HistoryInfo[];
   downloads: DownloadInfo[];
+  speedDial: SpeedDialInfo[];
 }
 
 interface NavAiBridgeApi {
@@ -93,7 +109,13 @@ interface NavAiBridgeApi {
   setOverlayMode: (isOverlayOpen: boolean) => Promise<void>;
   toggleBookmark: () => Promise<{ bookmarked: boolean }>;
   deleteBookmark: (id: string) => Promise<void>;
+  addSpeedDial: (payload: { title: string; url: string }) => Promise<{ ok: boolean; error?: string }>;
+  updateSpeedDial: (payload: { id: string; title: string; url: string }) => Promise<{ ok: boolean; error?: string }>;
+  deleteSpeedDial: (id: string) => Promise<{ ok: boolean }>;
   clearHistory: () => Promise<void>;
+  updateSettings: (payload: Record<string, unknown>) => Promise<{ ok: boolean }>;
+  clearBrowsingData: (scope: 'history' | 'cookies' | 'cache' | 'all') => Promise<{ ok: boolean }>;
+  exportBookmarks: () => Promise<{ ok: boolean; count: number; json: string }>;
   openDownload: (savePath: string) => Promise<boolean>;
   toggleAdBlock: () => Promise<boolean>;
   findInPage: (payload: { visible: boolean; query?: string; forward?: boolean }) => Promise<void>;
@@ -154,11 +176,41 @@ const ENGINE_META: Array<{ id: string; name: string; svg: string }> = [
   }
 ];
 
+const POPULAR_QUICK_PINS = [
+  { title: 'Google', url: 'https://www.google.com' },
+  { title: 'Wikipedia', url: 'https://en.wikipedia.org' },
+  { title: 'RTPS Bihar', url: 'https://serviceonline.bihar.gov.in/' },
+  { title: 'SSC Portal', url: 'https://ssc.gov.in/' },
+  { title: 'DigiLocker', url: 'https://www.digilocker.gov.in/' },
+  { title: 'Sarvam AI', url: 'https://www.sarvam.ai/' },
+  { title: 'ChatGPT', url: 'https://chatgpt.com/' },
+  { title: 'GitHub', url: 'https://github.com/' }
+];
+
+const BUILTIN_DESKTOP_SVGS: Record<string, string> = {
+  'google.com': '<svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.5 12.23c0-.78-.07-1.53-.2-2.25H12v4.26h5.9a5.04 5.04 0 0 1-2.19 3.31v2.75h3.54c2.07-1.91 3.25-4.72 3.25-8.07z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.54-2.75c-.98.66-2.24 1.05-3.74 1.05-2.88 0-5.32-1.94-6.19-4.55H2.15v2.84A11 11 0 0 0 12 23z"/><path fill="#FBBC05" d="M5.81 14.09A6.6 6.6 0 0 1 5.46 12c0-.72.13-1.43.35-2.09V7.07H2.15a11 11 0 0 0 0 9.86l3.66-2.84z"/><path fill="#EA4335" d="M12 5.36c1.62 0 3.07.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.15 7.07l3.66 2.84c.87-2.61 3.31-4.55 6.19-4.55z"/></svg>',
+  'duckduckgo.com': '<svg width="18" height="18" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10.5" fill="#DE5833"/><circle cx="12" cy="12" r="6" fill="#FFFFFF"/><circle cx="10.5" cy="10.5" r="1.1" fill="#0F172A"/><path d="M12 12.5l5 1.2-5 1.6z" fill="#FACC15"/></svg>',
+  'en.wikipedia.org': '<svg width="18" height="18" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="#3366CC"/><path fill="#FFFFFF" d="M6.2 7.5h2.1l2.1 5.8 1.6-4.2 1.6 4.2 2.1-5.8h2.1l-3.3 9h-1.8l-1.5-3.8-1.5 3.8H9.5l-3.3-9z"/></svg>',
+  'wikipedia.org': '<svg width="18" height="18" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="#3366CC"/><path fill="#FFFFFF" d="M6.2 7.5h2.1l2.1 5.8 1.6-4.2 1.6 4.2 2.1-5.8h2.1l-3.3 9h-1.8l-1.5-3.8-1.5 3.8H9.5l-3.3-9z"/></svg>',
+  'serviceonline.bihar.gov.in': '<svg width="18" height="18" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="#0F766E"/><path fill="#FFFFFF" d="M7 7h10v2.5H7zm0 4h10v2H7zm0 4h6v2H7z"/><circle cx="16.5" cy="16.5" r="2.2" fill="#34D399"/></svg>',
+  'ssc.gov.in': '<svg width="18" height="18" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="#1D4ED8"/><path fill="#FFFFFF" d="M12 5l6 3v4.2c0 3.7-2.5 6.4-6 7.3-3.5-.9-6-3.6-6-7.3V8l6-3z"/></svg>',
+  'irctc.co.in': '<svg width="18" height="18" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="#B45309"/><path fill="#FFFFFF" d="M7 6.5h10a2 2 0 0 1 2 2v5.5a2 2 0 0 1-2 2h-1.4l1.4 2h-2l-1.3-2h-3.4L9 18H7l1.4-2H7a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2zm1.5 2.2v3.3h7V8.7h-7z"/></svg>',
+  'scholarships.gov.in': '<svg width="18" height="18" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="#047857"/><path fill="#FFFFFF" d="M12 5.5L4.5 9.2 12 13l7.5-3.8L12 5.5zm-5 5.4v3.4c0 1.8 2.2 3.2 5 3.2s5-1.4 5-3.2v-3.4l-5 2.5-5-2.5z"/></svg>',
+  'digilocker.gov.in': '<svg width="18" height="18" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="#4338CA"/><path fill="#FFFFFF" d="M7.5 11.2a3.5 3.5 0 0 1 6.7-1.2 2.8 2.8 0 0 1 2.8 2.8A2.7 2.7 0 0 1 14.3 15.5H8a2.5 2.5 0 0 1-.5-4.3z"/></svg>',
+  'sarvam.ai': '<svg width="18" height="18" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="6" fill="#0284C7"/><path fill="#FFFFFF" d="M12 5.5l1.9 4.6 4.6 1.9-4.6 1.9L12 18.5l-1.9-4.6-4.6-1.9 4.6-1.9z"/></svg>',
+  'chatgpt.com': '<svg width="18" height="18" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="6" fill="#0F766E"/><circle cx="12" cy="12" r="5" fill="none" stroke="#FFFFFF" stroke-width="2"/></svg>',
+  'grok.com': '<svg width="18" height="18" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="6" fill="#0F172A"/><path stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" d="M7 17L17 7M9 7h8v8" fill="none"/></svg>',
+  'github.com': '<svg width="18" height="18" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#0F172A"/><path fill="#FFFFFF" d="M12 6.5a5.5 5.5 0 0 0-1.74 10.72c.28.05.38-.12.38-.27v-1.05c-1.54.34-1.86-.65-1.86-.65-.25-.64-.62-.81-.62-.81-.5-.34.04-.34.04-.34.56.04.85.57.85.57.5.85 1.3.6 1.62.46.05-.36.2-.6.35-.74-1.23-.14-2.52-.61-2.52-2.73 0-.6.22-1.1.57-1.48-.06-.14-.25-.71.05-1.48 0 0 .47-.15 1.53.57a5.3 5.3 0 0 1 2.78 0c1.06-.72 1.53-.57 1.53-.57.3.77.11 1.34.05 1.48.36.38.57.88.57 1.48 0 2.13-1.3 2.59-2.53 2.73.2.17.38.5.38 1.02v1.51c0 .15.1.32.38.27A5.5 5.5 0 0 0 12 6.5z"/></svg>'
+};
+
 let latestState: DesktopState | null = null;
 let selectedPreset = 'Sarvam AI';
 let quickAiOpen = false;
 let automationOpen = false;
+let settingsModalOpen = false;
 let customApiModalOpen = false;
+let speedDialModalOpen = false;
+let editingSpeedDialId: string | null = null;
 let libraryOpen = false;
 let libraryTab: 'bookmarks' | 'history' | 'downloads' = 'bookmarks';
 let engineDropdownOpen = false;
@@ -176,11 +228,88 @@ function el(tag: string, className?: string, text?: string): HTMLElement {
   return node;
 }
 
+function extractDomainHost(rawUrl: string): string {
+  try {
+    const withScheme = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    return new URL(withScheme).hostname.replace(/^www\./, '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function createFaviconBadge(
+  url: string,
+  title: string,
+  sizePx = 28,
+  explicitFaviconUrl?: string,
+  shortCode?: string,
+  accentBg = '#0E7490'
+): HTMLElement {
+  const wrap = document.createElement('span');
+  wrap.className = 'site-favicon-wrap';
+  wrap.style.width = `${sizePx}px`;
+  wrap.style.height = `${sizePx}px`;
+
+  const host = extractDomainHost(url);
+  if (!explicitFaviconUrl && host && BUILTIN_DESKTOP_SVGS[host]) {
+    wrap.innerHTML = BUILTIN_DESKTOP_SVGS[host];
+    return wrap;
+  }
+
+  const candidates = [
+    explicitFaviconUrl || '',
+    host ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64` : '',
+    host ? `https://${host}/favicon.ico` : '',
+    host ? `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico` : ''
+  ].filter(Boolean);
+
+  const showMonogram = () => {
+    wrap.textContent = '';
+    wrap.style.backgroundColor = accentBg;
+    wrap.style.color = '#ffffff';
+    wrap.style.borderColor = 'transparent';
+    wrap.textContent = (shortCode || title.replace(/[^a-zA-Z0-9]/g, '').slice(0, 2) || 'NA').toUpperCase();
+  };
+
+  if (candidates.length === 0) {
+    showMonogram();
+    return wrap;
+  }
+
+  let candidateIdx = 0;
+  const img = document.createElement('img');
+  img.alt = '';
+  img.width = Math.max(12, Math.round(sizePx * 0.64));
+  img.height = Math.max(12, Math.round(sizePx * 0.64));
+  img.src = candidates[0];
+
+  const advance = () => {
+    candidateIdx += 1;
+    if (candidateIdx < candidates.length) {
+      img.src = candidates[candidateIdx];
+    } else {
+      showMonogram();
+    }
+  };
+
+  img.onerror = advance;
+  img.onload = () => {
+    if (img.naturalWidth <= 1 || img.naturalHeight <= 1) {
+      advance();
+    }
+  };
+  wrap.appendChild(img);
+  return wrap;
+}
+
 function syncOverlayState(): void {
-  const anyOverlay = quickAiOpen || automationOpen || customApiModalOpen || libraryOpen || engineDropdownOpen;
+  const anyOverlay =
+    quickAiOpen || automationOpen || settingsModalOpen || customApiModalOpen || speedDialModalOpen || libraryOpen || engineDropdownOpen;
   byId('quick-ai-modal').classList.toggle('hidden', !quickAiOpen);
   byId('automation-overlay').classList.toggle('hidden', !automationOpen);
+  byId('settings-modal').classList.toggle('hidden', !settingsModalOpen);
   byId('custom-api-modal').classList.toggle('hidden', !customApiModalOpen);
+  byId('speed-dial-modal').classList.toggle('hidden', !speedDialModalOpen);
   byId('library-modal').classList.toggle('hidden', !libraryOpen);
   byId('engine-dropdown').classList.toggle('hidden', !engineDropdownOpen);
   void desktopApi.setOverlayMode(anyOverlay);
@@ -277,10 +406,32 @@ function renderLibrary(state: DesktopState): void {
       container.appendChild(el('p', 'panel-sub', 'No bookmarks yet. Click the Star button in the address bar.'));
       return;
     }
+    const toolbar = el('div', 'row-actions');
+    const exportBtn = el('button', 'secondary-btn', 'Export Bookmarks JSON');
+    const feedback = el('span', 'mono', '');
+    exportBtn.onclick = async () => {
+      const res = await desktopApi.exportBookmarks();
+      if (res.ok) {
+        feedback.textContent = `Copied ${res.count} bookmarks JSON to clipboard`;
+        const blob = new Blob([res.json], { type: 'application/json' });
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = 'navai-bookmarks.json';
+        link.click();
+        URL.revokeObjectURL(blobUrl);
+      }
+    };
+    toolbar.append(exportBtn, feedback);
+    container.appendChild(toolbar);
+
     for (const bm of state.bookmarks) {
       const row = el('div', 'card-row');
+      const left = el('div', 'row-actions');
+      left.appendChild(createFaviconBadge(bm.url, bm.title, 26, bm.faviconUrl));
       const info = el('div', 'card-info');
       info.append(el('strong', '', bm.title), el('div', 'mono', bm.url));
+      left.appendChild(info);
       const acts = el('div', 'row-actions');
       const openBtn = el('button', 'secondary-btn', 'Open');
       openBtn.onclick = () => {
@@ -291,7 +442,7 @@ function renderLibrary(state: DesktopState): void {
       const delBtn = el('button', 'danger-btn', 'Delete');
       delBtn.onclick = () => void desktopApi.deleteBookmark(bm.id);
       acts.append(openBtn, delBtn);
-      row.append(info, acts);
+      row.append(left, acts);
       container.appendChild(row);
     }
     return;
@@ -309,15 +460,18 @@ function renderLibrary(state: DesktopState): void {
     }
     for (const h of state.history) {
       const row = el('div', 'card-row');
+      const left = el('div', 'row-actions');
+      left.appendChild(createFaviconBadge(h.url, h.title, 24, h.faviconUrl));
       const info = el('div', 'card-info');
       info.append(el('strong', '', h.title), el('div', 'mono', h.url));
+      left.appendChild(info);
       const openBtn = el('button', 'secondary-btn', 'Open');
       openBtn.onclick = () => {
         libraryOpen = false;
         syncOverlayState();
         void desktopApi.navigate(h.url);
       };
-      row.append(info, openBtn);
+      row.append(left, openBtn);
       container.appendChild(row);
     }
     return;
@@ -345,6 +499,9 @@ function renderState(state: DesktopState): void {
   for (const tab of state.tabs) {
     const item = document.createElement('button');
     item.className = `tab-item${tab.id === state.activeTabId ? ' active' : ''}${tab.isIncognito ? ' incognito' : ''}`;
+    if (tab.url && tab.url !== 'navai://home') {
+      item.appendChild(createFaviconBadge(tab.url, tab.title, 16, tab.faviconUrl));
+    }
     const span = el('span', 'tab-title', (tab.isIncognito ? 'Private · ' : '') + (tab.title || tab.url));
     item.appendChild(span);
 
@@ -376,6 +533,59 @@ function renderState(state: DesktopState): void {
   }
 
   byId('home-view').classList.toggle('hidden', !activeTab || activeTab.url !== 'navai://home');
+
+  const sdGrid = byId('quick-links-grid');
+  sdGrid.textContent = '';
+  for (const item of state.speedDial || []) {
+    const wrap = el('div', 'quick-tile-wrap');
+    const tile = document.createElement('button');
+    tile.className = 'quick-tile';
+    tile.appendChild(
+      createFaviconBadge(item.url, item.title, 34, item.faviconUrl, item.shortCode, item.accentBg)
+    );
+    const meta = el('div', 'quick-tile-meta');
+    meta.append(
+      el('div', 'quick-tile-title', item.title),
+      el('div', 'quick-tile-host', extractDomainHost(item.url) || item.url)
+    );
+    tile.appendChild(meta);
+    tile.onclick = () => void desktopApi.navigate(item.url);
+
+    const editBtn = el('button', 'quick-tile-edit', '✎');
+    editBtn.title = `Edit ${item.title}`;
+    editBtn.onclick = (e) => {
+      e.stopPropagation();
+      editingSpeedDialId = item.id;
+      byId('speed-dial-modal-title').textContent = 'Edit Speed Dial Bookmark';
+      byId<HTMLInputElement>('sd-title-input').value = item.title;
+      byId<HTMLInputElement>('sd-url-input').value = item.url;
+      byId('sd-error').classList.add('hidden');
+      speedDialModalOpen = true;
+      syncOverlayState();
+    };
+
+    const del = el('button', 'quick-tile-del', '×');
+    del.title = `Remove ${item.title}`;
+    del.onclick = (e) => {
+      e.stopPropagation();
+      void desktopApi.deleteSpeedDial(item.id);
+    };
+    wrap.append(tile, editBtn, del);
+    sdGrid.appendChild(wrap);
+  }
+  const addTile = document.createElement('button');
+  addTile.className = 'quick-tile quick-tile-add';
+  addTile.append(el('span', 'quick-add-plus', '+'), el('span', '', 'Add Site'));
+  addTile.onclick = () => {
+    editingSpeedDialId = null;
+    byId('speed-dial-modal-title').textContent = 'Add Speed Dial Bookmark';
+    byId<HTMLInputElement>('sd-title-input').value = '';
+    byId<HTMLInputElement>('sd-url-input').value = 'https://';
+    byId('sd-error').classList.add('hidden');
+    speedDialModalOpen = true;
+    syncOverlayState();
+  };
+  sdGrid.appendChild(addTile);
 
   const engine = ENGINE_META.find((e) => e.id === state.searchEngineId) || ENGINE_META[0];
   byId('active-engine-svg').innerHTML = engine.svg;
@@ -487,6 +697,16 @@ function renderState(state: DesktopState): void {
   byId('quick-ai-status-line').textContent = `Bridge: ${state.bridgeStatus} · Live Connected AIs: ${liveConnectors.length}`;
   byId('btn-quick-stop').classList.toggle('hidden', state.bridgeStatus === 'DISCONNECTED');
 
+  byId<HTMLSelectElement>('settings-search-engine').value = state.searchEngineId;
+  byId<HTMLInputElement>('settings-always-https').checked = state.alwaysUseHttps !== false;
+  byId<HTMLInputElement>('settings-stop-redirects').checked = state.stopAppRedirects !== false;
+  byId<HTMLInputElement>('settings-adblock').checked = state.adBlockEnabled !== false;
+  byId<HTMLInputElement>('settings-save-history').checked = state.saveHistoryEnabled !== false;
+  const settingsBridgeInput = byId<HTMLInputElement>('settings-bridge-url');
+  if (document.activeElement !== settingsBridgeInput) {
+    settingsBridgeInput.value = state.bridgeUrl;
+  }
+
   if (libraryOpen) renderLibrary(state);
 }
 
@@ -561,12 +781,44 @@ function wireEvents(): void {
     if (e.key === 'Enter' && homeInput.value.trim()) void desktopApi.navigate(homeInput.value);
   };
 
-  document.querySelectorAll<HTMLButtonElement>('.quick-tile').forEach((btn) => {
-    btn.onclick = () => {
-      const target = btn.getAttribute('data-url');
-      if (target) void desktopApi.navigate(target);
+  const popularChips = byId('sd-popular-chips');
+  popularChips.textContent = '';
+  for (const preset of POPULAR_QUICK_PINS) {
+    const chip = el('button', 'preset-btn', preset.title) as HTMLButtonElement;
+    chip.type = 'button';
+    chip.onclick = () => {
+      byId<HTMLInputElement>('sd-title-input').value = preset.title;
+      byId<HTMLInputElement>('sd-url-input').value = preset.url;
     };
-  });
+    popularChips.appendChild(chip);
+  }
+
+  const closeSpeedDialModal = () => {
+    speedDialModalOpen = false;
+    editingSpeedDialId = null;
+    syncOverlayState();
+  };
+  byId('btn-close-speed-dial').onclick = closeSpeedDialModal;
+  byId('btn-cancel-speed-dial').onclick = closeSpeedDialModal;
+  byId('btn-save-speed-dial').onclick = async () => {
+    const title = byId<HTMLInputElement>('sd-title-input').value.trim();
+    const url = byId<HTMLInputElement>('sd-url-input').value.trim();
+    const errEl = byId('sd-error');
+    if (!title || !url) {
+      errEl.textContent = 'Enter both site name and website URL.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    const res = editingSpeedDialId
+      ? await desktopApi.updateSpeedDial({ id: editingSpeedDialId, title, url })
+      : await desktopApi.addSpeedDial({ title, url });
+    if (!res.ok) {
+      errEl.textContent = res.error || 'Could not save shortcut.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    closeSpeedDialModal();
+  };
 
   byId('btn-sparkles-ai').onclick = () => {
     quickAiOpen = true;
@@ -585,7 +837,7 @@ function wireEvents(): void {
   byId('btn-emergency-stop').onclick = () => void desktopApi.emergencyStop();
   byId('btn-resume-human').onclick = () => void desktopApi.resumeHumanStep();
 
-  byId('btn-settings').onclick = () => {
+  byId('btn-ai-automation').onclick = () => {
     automationOpen = true;
     syncOverlayState();
   };
@@ -593,6 +845,46 @@ function wireEvents(): void {
     automationOpen = false;
     syncOverlayState();
   };
+
+  byId('btn-settings').onclick = () => {
+    byId('settings-feedback').textContent = '';
+    settingsModalOpen = true;
+    syncOverlayState();
+  };
+  const closeSettings = () => {
+    settingsModalOpen = false;
+    syncOverlayState();
+  };
+  byId('btn-close-settings').onclick = closeSettings;
+  byId('btn-done-settings').onclick = closeSettings;
+  byId('btn-settings-open-ai').onclick = () => {
+    settingsModalOpen = false;
+    automationOpen = true;
+    syncOverlayState();
+  };
+  byId<HTMLSelectElement>('settings-search-engine').onchange = (e) =>
+    void desktopApi.updateSettings({ searchEngineId: (e.target as HTMLSelectElement).value });
+  byId<HTMLInputElement>('settings-always-https').onchange = (e) =>
+    void desktopApi.updateSettings({ alwaysUseHttps: (e.target as HTMLInputElement).checked });
+  byId<HTMLInputElement>('settings-stop-redirects').onchange = (e) =>
+    void desktopApi.updateSettings({ stopAppRedirects: (e.target as HTMLInputElement).checked });
+  byId<HTMLInputElement>('settings-adblock').onchange = (e) =>
+    void desktopApi.updateSettings({ adBlockEnabled: (e.target as HTMLInputElement).checked });
+  byId<HTMLInputElement>('settings-save-history').onchange = (e) =>
+    void desktopApi.updateSettings({ saveHistoryEnabled: (e.target as HTMLInputElement).checked });
+  byId('btn-save-bridge-url').onclick = async () => {
+    const val = byId<HTMLInputElement>('settings-bridge-url').value.trim();
+    await desktopApi.updateSettings({ bridgeUrl: val });
+    byId('settings-feedback').textContent = 'Bridge URL saved cleanly.';
+  };
+  const runClear = async (scope: 'history' | 'cookies' | 'cache' | 'all', label: string) => {
+    await desktopApi.clearBrowsingData(scope);
+    byId('settings-feedback').textContent = `${label} cleared on this PC.`;
+  };
+  byId('btn-clear-history').onclick = () => void runClear('history', 'Browsing history');
+  byId('btn-clear-cookies').onclick = () => void runClear('cookies', 'Cookies');
+  byId('btn-clear-cache').onclick = () => void runClear('cache', 'Browser cache');
+  byId('btn-clear-all-data').onclick = () => void runClear('all', 'All browsing data');
 
   byId('tab-live-mcp').onclick = () => {
     byId('tab-live-mcp').classList.add('active');
@@ -701,6 +993,21 @@ function wireEvents(): void {
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       toggleFind(true);
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+      e.preventDefault();
+      void desktopApi.toggleBookmark();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
+      e.preventDefault();
+      libraryTab = 'history';
+      libraryOpen = true;
+      syncOverlayState();
+      if (latestState) renderLibrary(latestState);
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
+      e.preventDefault();
+      libraryTab = 'downloads';
+      libraryOpen = true;
+      syncOverlayState();
+      if (latestState) renderLibrary(latestState);
     } else if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') || e.key === 'F5') {
       e.preventDefault();
       void desktopApi.reload();
@@ -714,7 +1021,9 @@ function wireEvents(): void {
       if (!findBar.classList.contains('hidden')) toggleFind(false);
       quickAiOpen = false;
       automationOpen = false;
+      settingsModalOpen = false;
       customApiModalOpen = false;
+      speedDialModalOpen = false;
       libraryOpen = false;
       engineDropdownOpen = false;
       syncOverlayState();
