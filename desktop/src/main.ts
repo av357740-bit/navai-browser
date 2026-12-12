@@ -1529,6 +1529,7 @@ app.whenReady().then(() => {
       saveConfig(config);
     }
     for (const target of sessions) {
+      if (!target) continue;
       try {
         if ((scope === 'cache' || scope === 'all') && typeof target.clearCache === 'function') {
           await target.clearCache();
