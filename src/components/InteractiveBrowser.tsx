@@ -222,6 +222,7 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
   const [subScreen, setSubScreen] = useState<BrowserSubScreen>('browser');
   const [homeSearch, setHomeSearch] = useState('');
   const [showUrlEditor, setShowUrlEditor] = useState(false);
+  const [showEngineMenu, setShowEngineMenu] = useState(false);
   const [urlInput, setUrlInput] = useState('');
   const [showTabSwitcher, setShowTabSwitcher] = useState(false);
   const [tabSwitcherMode, setTabSwitcherMode] = useState<'normal' | 'incognito'>('normal');
@@ -777,56 +778,140 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
           )}
         </button>
 
-        {/* Tappable URL Pill */}
+        {/* Direct Inline Tappable URL Pill + 7-Engine Search Switcher (ZERO Popup Dialog!) */}
         <div
-          className={`flex-1 min-w-0 flex items-center gap-1.5 h-10 px-2.5 rounded-xl ${
+          className={`relative flex-1 min-w-0 flex items-center gap-1.5 h-10 px-2 rounded-xl ${
             activeTab.isIncognito
               ? 'bg-[#2A223B]'
               : isOledDark
                 ? 'bg-[#141B29]'
-                : 'bg-slate-100'
+                : 'bg-[#E6F7FC]'
           }`}
         >
-          <button
-            type="button"
-            onClick={openUrlEditorModal}
-            aria-label="Edit URL or search"
-            className="flex-1 min-w-0 flex items-center gap-2 text-left h-full"
-          >
-            {isHome ? (
-              <Globe className="w-4 h-4 shrink-0 opacity-60" />
-            ) : offlineViewing ? (
-              <FileDown className="w-4 h-4 shrink-0 text-teal-500" />
-            ) : isSecureUrl(activeTab.url) ? (
-              <Lock className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
-            ) : (
-              <ShieldAlert className="w-4 h-4 shrink-0 text-amber-500" />
-            )}
-            <span className="text-xs font-medium truncate">
-              {offlineViewing
-                ? `Offline · ${extractDisplayHost(offlineViewing.sourceUrl)}`
-                : isHome
-                  ? 'Search or enter URL'
-                  : extractDisplayHost(activeTab.url)}
-            </span>
-          </button>
+          {/* Left-corner clickable 7-Engine Switcher */}
+          {(isHome || showUrlEditor) && (
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                data-testid="search-engine-switcher"
+                onClick={() => setShowEngineMenu((v) => !v)}
+                aria-label={`Switch search engine (${SEARCH_ENGINES[prefs.searchEngine].label})`}
+                className="h-7 px-1.5 rounded-lg bg-[#0088A8] text-white text-[10px] font-bold flex items-center gap-0.5 hover:bg-[#00738F]"
+              >
+                <span>{SEARCH_ENGINES[prefs.searchEngine].label.slice(0, 2).toUpperCase()}</span>
+                <ChevronDown className="w-3 h-3" />
+              </button>
+              {showEngineMenu && (
+                <div
+                  role="menu"
+                  className={`absolute left-0 ${prefs.addressBarAtBottom ? 'bottom-9' : 'top-9'} z-50 w-44 rounded-xl border shadow-xl p-1 ${
+                    isOledDark ? 'bg-[#0F1522] border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'
+                  }`}
+                >
+                  {(Object.keys(SEARCH_ENGINES) as SearchEngineId[]).map((engKey) => {
+                    const eng = SEARCH_ENGINES[engKey];
+                    const selected = prefs.searchEngine === engKey;
+                    return (
+                      <button
+                        key={engKey}
+                        type="button"
+                        onClick={() => {
+                          onUpdatePrefs({ searchEngine: engKey });
+                          setShowEngineMenu(false);
+                          onNotify(`Search Engine: ${eng.label}`);
+                        }}
+                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left ${
+                          selected
+                            ? 'bg-cyan-500/15 text-[#0088A8] dark:text-[#00D4FF] font-bold'
+                            : 'hover:bg-slate-500/10'
+                        }`}
+                      >
+                        <span>{eng.label}</span>
+                        {selected && <Check className="w-3.5 h-3.5" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
-          {!isHome && (
+          {showUrlEditor ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (urlInput.trim()) {
+                  triggerNav(urlInput);
+                }
+                setShowUrlEditor(false);
+              }}
+              className="flex-1 min-w-0 flex items-center gap-1 h-full"
+            >
+              <input
+                type="text"
+                autoFocus
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setShowUrlEditor(false);
+                }}
+                aria-label="Direct inline address input"
+                placeholder={`Search ${SEARCH_ENGINES[prefs.searchEngine].label} or type URL…`}
+                className="flex-1 min-w-0 bg-transparent text-xs outline-none"
+              />
+              <button
+                type="submit"
+                className="px-2 py-1 rounded-lg bg-[#0088A8] text-white text-[10.5px] font-bold shrink-0"
+              >
+                Go
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowUrlEditor(false)}
+                aria-label="Cancel address editing"
+                className="w-6 h-6 flex items-center justify-center rounded-md hover:bg-slate-500/15 shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              onClick={openUrlEditorModal}
+              aria-label="Edit URL or search"
+              className="flex-1 min-w-0 flex items-center gap-2 text-left h-full"
+            >
+              {isHome ? (
+                <Globe className="w-3.5 h-3.5 shrink-0 opacity-60" />
+              ) : offlineViewing ? (
+                <FileDown className="w-4 h-4 shrink-0 text-teal-500" />
+              ) : isSecureUrl(activeTab.url) ? (
+                <Lock className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+              ) : (
+                <ShieldAlert className="w-4 h-4 shrink-0 text-amber-500" />
+              )}
+              <span className="text-xs font-medium truncate">
+                {offlineViewing
+                  ? `Offline · ${extractDisplayHost(offlineViewing.sourceUrl)}`
+                  : isHome
+                    ? `Search ${SEARCH_ENGINES[prefs.searchEngine].label} or type URL`
+                    : extractDisplayHost(activeTab.url)}
+              </span>
+            </button>
+          )}
+
+          {!isHome && !showUrlEditor && (
             <div className="flex items-center gap-0.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowShieldModal(true)}
-                aria-label="NavAI Shield and Media Sniffer"
-                title="AdBlock Shield & Video Sniffer"
+                aria-label="NavAI Privacy Shield"
+                title="Offline AdBlock Shield"
                 className="h-7 px-1.5 flex items-center gap-1 rounded-lg hover:bg-slate-500/15"
               >
                 <Shield
                   className={`w-3.5 h-3.5 ${
-                    pageShieldData.detectedMedia.length > 0
-                      ? 'text-sky-500'
-                      : adBlockEnabled
-                        ? 'text-emerald-500'
-                        : 'opacity-50'
+                    adBlockEnabled ? 'text-emerald-500' : 'opacity-50'
                   }`}
                 />
                 {pageShieldData.blockedCount > 0 && (
@@ -902,18 +987,18 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
         isOledDark || activeTab.isIncognito ? 'border-slate-800' : 'border-slate-200'
       } ${shellSurface}`}
     >
-      {/* Compact Android-style status strip */}
+      {/* Cyan-Sky-Blue Android-style status strip (NEVER black) */}
       <div
         className={`flex items-center justify-between px-4 py-2 text-[11px] font-medium shrink-0 ${
           activeTab.isIncognito
-            ? 'bg-[#120E1A] text-violet-300'
+            ? 'bg-[#171321] text-violet-300'
             : isOledDark
-              ? 'bg-black text-slate-400'
-              : 'bg-slate-100/80 text-slate-600'
+              ? 'bg-[#081520] text-cyan-300'
+              : 'bg-[#E6F7FC] text-[#055160]'
         }`}
       >
         <span className="flex items-center gap-1.5">
-          <span>{BRAND_CONFIG.appName}</span>
+          <span className="font-semibold">{BRAND_CONFIG.appName}</span>
           <span aria-hidden="true">·</span>
           <span>{activeTab.isIncognito ? 'Incognito' : activeTab.isDesktopMode ? 'Desktop UA' : 'Mobile Chrome'}</span>
         </span>
@@ -1110,31 +1195,18 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                   : 'bg-white text-slate-900'
             }`}
           >
-            {/* Phase 3B Video Found & Phase 4A Saved Recipe Found Chips */}
-            {!offlineViewing && !readerModeActive && (pageShieldData.detectedMedia.length > 0 || matchingRecipes.length > 0) && (
+            {/* Phase 4A Saved Recipe Found Chip (Clean v1.2.0 — zero Video Found bloat) */}
+            {!offlineViewing && !readerModeActive && matchingRecipes.length > 0 && (
               <div className="flex flex-wrap justify-end gap-1.5 mb-2">
-                {matchingRecipes.length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="saved-recipe-found-chip"
-                    onClick={() => setShowRecipesModal(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-semibold shadow-sm hover:bg-emerald-700 transition-colors"
-                  >
-                    <Bolt className="w-3.5 h-3.5 text-amber-300" />
-                    Saved Recipe Found (0 AI Tokens)
-                  </button>
-                )}
-                {pageShieldData.detectedMedia.length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="video-found-trigger"
-                    onClick={() => setShowShieldModal(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#0F172A] text-white text-[11px] font-semibold shadow-sm hover:bg-slate-800 transition-colors"
-                  >
-                    <PlayCircle className="w-3.5 h-3.5 text-sky-400" />
-                    Video Found ({pageShieldData.detectedMedia.length})
-                  </button>
-                )}
+                <button
+                  type="button"
+                  data-testid="saved-recipe-found-chip"
+                  onClick={() => setShowRecipesModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-semibold shadow-sm hover:bg-emerald-700 transition-colors"
+                >
+                  <Bolt className="w-3.5 h-3.5 text-amber-300" />
+                  Saved Recipe Found (0 AI Tokens)
+                </button>
               </div>
             )}
 
@@ -1933,83 +2005,13 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
       {toastMessage && (
         <div
           role="status"
-          className="absolute bottom-16 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium shadow-md whitespace-nowrap z-30"
+          className="pointer-events-none absolute top-10 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-xl bg-slate-900/95 text-white text-xs font-medium shadow-md whitespace-nowrap z-30"
         >
           {toastMessage}
         </div>
       )}
 
-      {/* URL EDITOR OVERLAY */}
-      {showUrlEditor && (
-        <div className="absolute inset-0 z-40 bg-black/50 backdrop-blur-[2px] flex items-start justify-center p-4 pt-12">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (urlInput.trim()) {
-                triggerNav(urlInput);
-                setShowUrlEditor(false);
-              }
-            }}
-            className={`w-full rounded-2xl border p-4 shadow-xl space-y-3 ${
-              isOledDark ? 'bg-[#0F1522] border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-bold">Go to website or search</h4>
-              <button
-                type="button"
-                onClick={() => setShowUrlEditor(false)}
-                aria-label="Close URL editor"
-                className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-slate-500/10"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <input
-              type="text"
-              autoFocus
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              aria-label="Address bar input"
-              placeholder="e.g. ssc.gov.in or bihar rtps status"
-              className={`w-full h-10 px-3 rounded-xl text-xs font-mono border outline-none ${
-                isOledDark ? 'bg-black border-slate-700 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'
-              }`}
-            />
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                {!isHome && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(activeTab.url);
-                      onNotify('URL copied');
-                      setShowUrlEditor(false);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs hover:bg-slate-500/10"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    Copy
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setUrlInput('')}
-                  className="px-2.5 py-1.5 rounded-lg text-xs hover:bg-slate-500/10"
-                >
-                  Clear
-                </button>
-              </div>
-              <button
-                type="submit"
-                className="px-4 py-1.5 rounded-xl bg-[#0B132B] text-white dark:bg-[#00D4FF] dark:text-[#0B132B] text-xs font-bold"
-              >
-                Go
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {/* Direct inline URL editing happens inside BottomAddressBar above (Zero Popup Dialogs!) */}
 
       {/* TAB SWITCHER SHEET */}
       {showTabSwitcher && (
@@ -2362,7 +2364,7 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                 className="flex flex-col items-center gap-1 px-2 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/15 text-[11px] font-semibold"
               >
                 <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                Shield &amp; Media
+                Privacy Shield
               </button>
               <button
                 type="button"

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RTPS Bihar Mock Multi-Page Certificate Form</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 24px; background: #f4f9fc; color: #0f172a; }
+    .card { max-width: 560px; margin: auto; background: #fff; padding: 20px; border-radius: 14px; border: 1px solid #cbd5e1; }
+    .hidden { display: none; }
+    label { display: block; font-weight: 600; margin-top: 12px; }
+    input, select { width: 100%; padding: 8px; margin-top: 4px; box-sizing: border-box; }
+    button { margin-top: 16px; padding: 10px 16px; border: none; border-radius: 8px; background: #0284c7; color: #fff; font-weight: 700; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1 id="stepHeading">Step 1 of 2: Applicant Details</h1>
+    <div id="page1">
+      <label for="applicantName">Applicant Full Name</label>
+      <input id="applicantName" name="applicantName" type="text" required />
+
+      <label for="dob">Date of Birth</label>
+      <input id="dob" name="dob" type="date" required />
+
+      <label for="stateSelect">State</label>
+      <select id="stateSelect" name="state">
+        <option value="">-- Select State --</option>
+        <option value="BR">Bihar</option>
+        <option value="UP">Uttar Pradesh</option>
+      </select>
+
+      <label for="districtSelect">District</label>
+      <select id="districtSelect" name="district">
+        <option value="">-- Select District --</option>
+      </select>
+
+      <button id="nextBtn" type="submit">Save &amp; Next</button>
+    </div>
+
+    <div id="page2" class="hidden">
+      <label for="addressInput">Village / Mohalla</label>
+      <input id="addressInput" name="address" type="text" required />
+
+      <label for="photoUpload">Applicant Passport Photo (Manual Only)</label>
+      <input id="photoUpload" name="photo" type="file" accept="image/*" />
+
+      <label for="captchaInput">Security CAPTCHA Code</label>
+      <input id="captchaInput" name="captcha" type="text" placeholder="Enter CAPTCHA" />
+
+      <button id="finalSubmitBtn" type="submit">Final Submit Application</button>
+    </div>
+  </div>
+
+  <script>
+    const DISTRICTS = {
+      BR: [
+        { value: 'PAT', label: 'Patna' },
+        { value: 'GAY', label: 'Gaya' },
+        { value: 'MUZ', label: 'Muzaffarpur' }
+      ],
+      UP: [
+        { value: 'LKO', label: 'Lucknow' },
+        { value: 'VNS', label: 'Varanasi' }
+      ]
+    };
+
+    document.getElementById('stateSelect').addEventListener('change', (e) => {
+      const dist = document.getElementById('districtSelect');
+      const code = e.target.value;
+      setTimeout(() => {
+        dist.innerHTML = '<option value="">-- Select District --</option>';
+        (DISTRICTS[code] || []).forEach((d) => {
+          const opt = document.createElement('option');
+          opt.value = d.value;
+          opt.textContent = d.label;
+          dist.appendChild(opt);
+        });
+      }, 60);
+    });
+
+    document.getElementById('nextBtn').addEventListener('click', (e) => {
+      e.preventDefault();
+      document.getElementById('page1').classList.add('hidden');
+      document.getElementById('page2').classList.remove('hidden');
+      document.getElementById('stepHeading').textContent = 'Step 2 of 2: Address, Photo Upload & Verification';
+    });
+  </script>
+</body>
+</html>

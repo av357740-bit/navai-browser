@@ -1,14 +1,14 @@
 export const BRAND_CONFIG = {
   appName: 'NavAI Browser',
   applicationId: 'com.navai.browser',
-  versionName: '1.1.0',
-  versionCode: 6,
+  versionName: '1.2.0',
+  versionCode: 7,
   homeUri: 'navai://home',
   downloadSubfolder: 'NavAI',
-  mcpEngineStatus: 'v1.1.0 Universal MCP + RTPS Multi-Window + Cyan UI',
+  mcpEngineStatus: 'v1.2.0 NextGenEra Permanent AI Connectors + Sarvam API + Quetta Cyan UI',
 } as const;
 
-export type SearchEngineId = 'GOOGLE' | 'DUCKDUCKGO' | 'BING';
+export type SearchEngineId = 'GOOGLE' | 'DUCKDUCKGO' | 'BRAVE' | 'BING' | 'ECOSIA' | 'YAHOO' | 'YANDEX';
 export type AppThemeMode = 'SYSTEM' | 'LIGHT' | 'OLED_DARK';
 
 export interface SearchEngineConfig {
@@ -28,10 +28,30 @@ export const SEARCH_ENGINES: Record<SearchEngineId, SearchEngineConfig> = {
     label: 'DuckDuckGo',
     queryUrlTemplate: 'https://duckduckgo.com/?q=%s',
   },
+  BRAVE: {
+    id: 'BRAVE',
+    label: 'Brave',
+    queryUrlTemplate: 'https://search.brave.com/search?q=%s',
+  },
   BING: {
     id: 'BING',
-    label: 'Bing',
+    label: 'Microsoft Bing',
     queryUrlTemplate: 'https://www.bing.com/search?q=%s',
+  },
+  ECOSIA: {
+    id: 'ECOSIA',
+    label: 'Ecosia',
+    queryUrlTemplate: 'https://www.ecosia.org/search?q=%s',
+  },
+  YAHOO: {
+    id: 'YAHOO',
+    label: 'Yahoo',
+    queryUrlTemplate: 'https://search.yahoo.com/search?p=%s',
+  },
+  YANDEX: {
+    id: 'YANDEX',
+    label: 'Yandex',
+    queryUrlTemplate: 'https://yandex.com/search/?text=%s',
   },
 };
 

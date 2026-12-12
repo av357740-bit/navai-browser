@@ -1,0 +1,17 @@
+name = "navai-mcp-bridge"
+main = "src/index.ts"
+compatibility_date = "2025-03-01"
+
+[durable_objects]
+bindings = [
+  { name = "DEVICE_BRIDGE", class_name = "DeviceBridgeDO" }
+]
+
+# 100% FREE-TIER SQLite Durable Objects (0% Firebase, 0 idle requests via WebSocket Hibernation!)
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DeviceBridgeDO"]
+
+[vars]
+DAILY_RATE_LIMIT = "400"
+MAX_PAYLOAD_BYTES = "65536"

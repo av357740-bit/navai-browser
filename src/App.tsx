@@ -63,7 +63,6 @@ export default function App() {
       saveHistoryEnabled: true,
       adBlockEnabled: true,
       adBlockPausedSites: [],
-      backgroundVideoAudioEnabled: false,
       privacyLockEnabled: true,
       blockScreenshotsInPrivateTabs: true,
       autoClearOnExitEnabled: false,
@@ -285,7 +284,7 @@ export default function App() {
                 companionSection === 'overview' ? 'text-slate-900 dark:text-white underline underline-offset-4' : ''
               }`}
             >
-              v1.0.0 Audit Checklist
+              v1.2.0 Audit Checklist
             </button>
             <button
               type="button"
