@@ -1,53 +1,64 @@
 {
   "name": "navai-browser-desktop",
-  "version": "1.3.0",
-  "description": "NavAI Browser Desktop (Windows & Linux) — Free Chromium AI Automation Browser by Pravej Ahmad",
+  "version": "1.4.0",
+  "description": "NavAI Browser Official Windows Desktop Edition — Fast, Clean Chromium Browser with Zero-PII Live AI Automation (Powered by Pravej Ahmad)",
   "author": "Pravej Ahmad",
-  "license": "MIT",
   "main": "dist/main.js",
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "build": "tsc && node scripts/copy-assets.cjs",
+    "build": "tsc -p tsconfig.json && node scripts/copy-assets.cjs",
     "start": "npm run build && electron .",
-    "dist:win": "npm run build && electron-builder --win nsis portable --x64",
-    "dist:linux": "npm run build && electron-builder --linux AppImage --x64"
+    "pack:win": "npm run build && electron-builder --win nsis --x64"
   },
   "dependencies": {
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
-    "@types/ws": "^8.5.13",
-    "electron": "^33.2.0",
+    "@types/node": "^22.14.0",
+    "@types/ws": "^8.5.14",
+    "electron": "^35.1.5",
     "electron-builder": "^25.1.8",
-    "typescript": "^5.7.2"
+    "typescript": "^5.8.2"
   },
   "build": {
     "appId": "com.navai.browser.desktop",
     "productName": "NavAI Browser",
-    "artifactName": "NavAI-Browser-v${version}-${os}-${arch}.${ext}",
+    "copyright": "Copyright © 2026 Pravej Ahmad",
+    "compression": "normal",
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**/*",
+      "assets/**/*",
       "package.json"
     ],
     "win": {
+      "icon": "assets/icon.ico",
+      "publisherName": "Pravej Ahmad",
+      "legalTrademarks": "NavAI Browser",
+      "signAndEditExecutable": true,
+      "verifyUpdateCodeSignature": false,
       "target": [
-        "nsis",
-        "portable"
-      ]
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "NavAI-Browser-Setup-${version}-win-x64.${ext}"
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
-    },
-    "linux": {
-      "target": [
-        "AppImage"
-      ],
-      "category": "Network"
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "NavAI Browser",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "uninstallDisplayName": "NavAI Browser"
     }
   }
 }

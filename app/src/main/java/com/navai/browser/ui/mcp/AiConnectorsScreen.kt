@@ -84,7 +84,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import android.content.Intent
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -148,6 +150,7 @@ fun AiConnectorsScreen(
     onClose: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) }
     var bridgeUrlDraft by remember(uiState.relayBaseUrl) { mutableStateOf(uiState.relayBaseUrl) }
     var showDeployGuide by remember { mutableStateOf(false) }
@@ -498,6 +501,73 @@ fun AiConnectorsScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(10.dp)
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    // 1.5 ZERO-PII MASTER PROMPT & 371-TASK CHECKLIST (1-CLICK COPY / SHARE)
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Zero-PII Master Prompt & 371-Task Checklist",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "1-click copy or share the complete 32-tool system prompt into ChatGPT, Claude, Gemini, Grok, or Sarvam AI.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val md = runCatching {
+                                            context.assets.open("NavAI_Browser_Master_Prompt_and_Checklist.md")
+                                                .bufferedReader().use { it.readText() }
+                                        }.getOrNull()
+                                        if (!md.isNullOrBlank()) {
+                                            clipboard.setText(AnnotatedString(md))
+                                            copiedFeedback = "Master Prompt & 371-Task Checklist copied to clipboard!"
+                                        } else {
+                                            copiedFeedback = "Master Prompt asset unavailable."
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Copy Prompt", fontSize = 12.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val md = runCatching {
+                                            context.assets.open("NavAI_Browser_Master_Prompt_and_Checklist.md")
+                                                .bufferedReader().use { it.readText() }
+                                        }.getOrNull()
+                                        if (!md.isNullOrBlank()) {
+                                            val share = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/markdown"
+                                                putExtra(Intent.EXTRA_SUBJECT, "NavAI Browser Master Prompt & 371-Task Checklist")
+                                                putExtra(Intent.EXTRA_TEXT, md)
+                                            }
+                                            context.startActivity(Intent.createChooser(share, "Share Master Prompt"))
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Share .md", fontSize = 12.sp)
                                 }
                             }
                         }

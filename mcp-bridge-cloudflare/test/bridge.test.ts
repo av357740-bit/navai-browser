@@ -15,6 +15,7 @@ class MockSqlStorage {
     oauth_codes: [],
     oauth_tokens: [],
     daily_usage: [],
+    revoked_tokens: [],
   };
 
   exec(rawQuery: string, ...bindings: unknown[]): SqlCursorLike {
@@ -56,6 +57,14 @@ class MockSqlStorage {
     }
     if (q.startsWith('SELECT id, status FROM connectors WHERE id = ?')) {
       return { toArray: () => this.tables.connectors.filter((c) => c.id === bindings[0]) };
+    }
+    if (q.startsWith('SELECT token_hash FROM connectors WHERE id = ?')) {
+      return {
+        toArray: () =>
+          this.tables.connectors
+            .filter((c) => c.id === bindings[0])
+            .map((c) => ({ token_hash: c.token_hash })),
+      };
     }
     if (q.startsWith('SELECT id, oauth_client_secret_hash, status FROM connectors WHERE oauth_client_id = ?')) {
       return { toArray: () => this.tables.connectors.filter((c) => c.oauth_client_id === bindings[0]) };
@@ -168,8 +177,30 @@ class MockSqlStorage {
       }
       return { toArray: () => [] };
     }
+    if (q.startsWith('SELECT token_hash FROM oauth_tokens WHERE connector_id = ?')) {
+      return {
+        toArray: () =>
+          this.tables.oauth_tokens
+            .filter((t) => t.connector_id === bindings[0])
+            .map((t) => ({ token_hash: t.token_hash })),
+      };
+    }
     if (q.startsWith('DELETE FROM oauth_tokens WHERE connector_id = ?')) {
       this.tables.oauth_tokens = this.tables.oauth_tokens.filter((t) => t.connector_id !== bindings[0]);
+      return { toArray: () => [] };
+    }
+
+    // revoked_tokens
+    if (q.startsWith('SELECT connector_id FROM revoked_tokens WHERE token_hash = ?')) {
+      return { toArray: () => this.tables.revoked_tokens.filter((r) => r.token_hash === bindings[0]) };
+    }
+    if (q.startsWith('INSERT OR REPLACE INTO revoked_tokens')) {
+      this.tables.revoked_tokens = this.tables.revoked_tokens.filter((r) => r.token_hash !== bindings[0]);
+      this.tables.revoked_tokens.push({
+        token_hash: bindings[0],
+        connector_id: bindings[1],
+        revoked_at: bindings[2],
+      });
       return { toArray: () => [] };
     }
 
@@ -272,9 +303,9 @@ test('Full E2E: Connector Create -> MCP 10 Tools -> OAuth 2.1 PKCE -> Sarvam RES
   assert.equal(openApiRes.status, 200);
   const openApi = (await openApiRes.json()) as { openapi: string; paths: Record<string, unknown> };
   assert.equal(openApi.openapi, '3.1.0');
-  assert.equal(Object.keys(openApi.paths).length, 10);
-  assert.ok(openApi.paths['/api/v1/browser/get_screen_state']);
-  assert.ok(openApi.paths['/api/v1/browser/execute_page_workflow']);
+  assert.ok(Object.keys(openApi.paths).length >= 32, 'OpenAPI spec must expose all 32 navai_* tools');
+  assert.ok(openApi.paths['/api/v1/browser/inspect-screen']);
+  assert.ok(openApi.paths['/api/v1/browser/execute-step-plan']);
 
   // 2. Create permanent connector from Android phone
   const createRes = await worker.fetch(
@@ -351,7 +382,7 @@ test('Full E2E: Connector Create -> MCP 10 Tools -> OAuth 2.1 PKCE -> Sarvam RES
   );
   assert.equal(listRes.status, 200);
   const listJson = (await listRes.json()) as { result: { tools: { name: string }[] } };
-  assert.equal(listJson.result.tools.length, 10);
+  assert.equal(listJson.result.tools.length, 32);
 
   const callRes = await worker.fetch(
     new Request('https://bridge.navai.test/api/mcp', {
@@ -460,6 +491,9 @@ test('Full E2E: Connector Create -> MCP 10 Tools -> OAuth 2.1 PKCE -> Sarvam RES
     env
   );
   assert.equal(afterTermBearer.status, 401);
+  const afterTermBody = (await afterTermBearer.json()) as { error?: string; terminatedForever?: boolean };
+  assert.equal(afterTermBody.error, 'authorization_required');
+  assert.equal(afterTermBody.terminatedForever, true);
 
   const afterTermOAuth = await worker.fetch(
     new Request('https://bridge.navai.test/api/v1/browser/get_screen_state', {
@@ -519,7 +553,7 @@ test('Full E2E: Connector Create -> MCP 10 Tools -> OAuth 2.1 PKCE -> Sarvam RES
   assert.equal(pingRes.status, 200);
   const pingJson = (await pingRes.json()) as { ok: boolean; version: string };
   assert.equal(pingJson.ok, true);
-  assert.equal(pingJson.version, '1.3.0');
+  assert.equal(pingJson.version, '1.4.0');
 });
 
 test('Daily Fair-Use Rate Limiter returns 429 once limit is exceeded', async () => {
@@ -767,3 +801,90 @@ test('MCP initialize stamps connectedAt without tool call and revoke aborts in-f
   assert.match(abortedJson.error, /Emergency STOP/i);
   assert.equal(mockWs.readyState, 3);
 });
+
+test('v1.4.0 Offline Queue holds request until device reconnects & never auto-retries write tools', async () => {
+  const { env, instances } = createHarness('50');
+  const deviceId = 'devqueue12345678';
+  const deviceSecret = 'queue_secret_key_998877665544';
+
+  const createRes = await worker.fetch(
+    new Request('https://bridge.navai.test/api/device/connectors/create', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Device-Id': deviceId,
+        'X-Device-Secret': deviceSecret,
+      },
+      body: JSON.stringify({ label: 'Queue Test Agent', modelHint: 'Claude' }),
+    }),
+    env
+  );
+  const created = (await createRes.json()) as { id: string; bearerToken: string };
+  const entry = instances.get(deviceId)!;
+
+  // 1. Call read-only navai_inspect_screen while device is temporarily offline (0 sockets)
+  const queuedPromise = worker.fetch(
+    new Request('https://bridge.navai.test/api/mcp', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${created.bearerToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: { name: 'navai_inspect_screen', arguments: {} },
+      }),
+    }),
+    env
+  );
+
+  // 2. Simulate browser reconnecting 250ms later
+  setTimeout(() => {
+    const ws = new MockWebSocket((raw) => {
+      const msg = JSON.parse(raw);
+      if (msg.type === 'tool_call') {
+        void entry.doObj.webSocketMessage(
+          ws as unknown as WebSocket,
+          JSON.stringify({
+            type: 'tool_result',
+            callId: msg.callId,
+            ok: true,
+            result: { title: 'Recovered After Offline Queue' },
+          })
+        );
+      }
+    });
+    entry.sockets.push(ws);
+    // Notify any waiter polling getWebSockets()
+    void entry.doObj.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: 'ping' }));
+  }, 250);
+
+  const queuedRes = await queuedPromise;
+  assert.equal(queuedRes.status, 200);
+  const queuedJson = (await queuedRes.json()) as { result: { content: { text: string }[] } };
+  assert.match(queuedJson.result.content[0].text, /Recovered After Offline Queue/);
+
+  // 3. Verify write tool (navai_click_target) does NOT auto-retry if socket drops mid-flight
+  let clickAttempts = 0;
+  entry.sockets.length = 0;
+  const flakyWriteWs = new MockWebSocket((raw) => {
+    const msg = JSON.parse(raw);
+    if (msg.type === 'tool_call') {
+      clickAttempts += 1;
+      flakyWriteWs.close();
+      void entry.doObj.webSocketClose(flakyWriteWs as unknown as WebSocket, 1006, 'drop', false);
+    }
+  });
+  entry.sockets.push(flakyWriteWs);
+
+  const writeRes = await worker.fetch(
+    new Request('https://bridge.navai.test/api/v1/browser/click_target', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${created.bearerToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ navaiId: 'n1' }),
+    }),
+    env
+  );
+  assert.equal(writeRes.status, 502);
+  assert.equal(clickAttempts, 1, 'Write tools must NEVER be auto-retried after a socket drop');
+});
+

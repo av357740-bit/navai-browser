@@ -848,14 +848,35 @@ class McpSessionManager(
             isIncognito = activeTab.isIncognito,
             customBlockedDomains = customBlockedDomainsProvider()
         )
-        if (currentGuard is DomainGuardResult.Blocked &&
-            toolName != McpToolNames.NAVIGATE_CONTROLS &&
-            toolName != McpToolNames.OPEN_URL
-        ) {
+        val tabControlTools = setOf(
+            McpToolNames.OPEN_URL,
+            McpToolNames.NAVIGATE_BACK_FORWARD,
+            McpToolNames.RELOAD_PAGE,
+            McpToolNames.LIST_TABS,
+            McpToolNames.OPEN_TAB,
+            McpToolNames.SWITCH_TAB,
+            McpToolNames.CLOSE_TAB,
+            McpToolNames.CLOSE_DUPLICATE_TABS,
+            McpToolNames.LEGACY_NAVIGATE_CONTROLS,
+            McpToolNames.GET_BRIDGE_HEALTH
+        )
+        if (currentGuard is DomainGuardResult.Blocked && toolName !in tabControlTools) {
             return JSONObject().put("ok", false).put("error", currentGuard.reason)
         }
 
         return when (toolName) {
+            McpToolNames.GET_BRIDGE_HEALTH -> {
+                val st = _uiState.value
+                JSONObject()
+                    .put("ok", true)
+                    .put("version", "1.4.0")
+                    .put("toolsCount", 32)
+                    .put("connectionState", st.connectionState.name)
+                    .put("dailyQuotaUsed", st.dailyQuotaUsed)
+                    .put("dailyQuotaLimit", st.dailyQuotaLimit)
+                    .put("openTabsCount", tabManager.state.value.tabs.count { !it.isIncognito })
+            }
+
             McpToolNames.GET_SCREEN_STATE -> {
                 if (UrlUtils.isHomeUrl(activeTab.url)) {
                     JSONObject()
@@ -864,11 +885,11 @@ class McpSessionManager(
                         .put("title", activeTab.title)
                         .put("url", activeTab.url)
                         .put("isHomePage", true)
-                        .put("message", "Active tab is on NavAI Start Page. Call browser_open_url to open a website.")
+                        .put("message", "Active tab is on NavAI Start Page. Call navai_open_url to open a website.")
                 } else {
                     val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
                         ?: return JSONObject().put("ok", false).put("error", "WebView not ready")
-                    _uiState.update { it.copy(liveActionMessage = "AI स्क्रीन पढ़ रहा है (Reading page)...") }
+                    _uiState.update { it.copy(liveActionMessage = "Reading active page layout") }
                     val includeButtons = args.optBoolean("includeButtons", true)
                     val maxTextChars = args.optInt("maxTextChars", 1600)
                     domBridgeController.getScreenState(webView, includeButtons, maxTextChars).apply {
@@ -899,7 +920,7 @@ class McpSessionManager(
                 }
 
                 val waitBudget = args.optLong("waitTimeoutMs", 8000L).coerceIn(1500L, 15_000L)
-                _uiState.update { it.copy(liveActionMessage = "AI खोल रहा है: ${UrlUtils.extractDisplayHost(normalized)}") }
+                _uiState.update { it.copy(liveActionMessage = "Opening ${UrlUtils.extractDisplayHost(normalized)}") }
                 withContext(Dispatchers.Main) {
                     tabManager.loadUrlInTab(activeTab.id, normalized)
                 }
@@ -917,12 +938,106 @@ class McpSessionManager(
                     .put("screenState", screenState)
             }
 
-            McpToolNames.FILL_PAGE_BATCH -> {
+            McpToolNames.NAVIGATE_BACK_FORWARD -> {
+                val dir = args.optString("direction", "back").trim().lowercase()
+                if (dir == "forward") {
+                    _uiState.update { it.copy(liveActionMessage = "Going forward") }
+                    withContext(Dispatchers.Main) { tabManager.goForwardInActiveTab() }
+                    JSONObject().put("ok", true).put("direction", "forward")
+                } else {
+                    _uiState.update { it.copy(liveActionMessage = "Going back") }
+                    val moved = withContext(Dispatchers.Main) { tabManager.goBackInActiveTab() }
+                    JSONObject().put("ok", true).put("direction", "back").put("navigated", moved)
+                }
+            }
+
+            McpToolNames.RELOAD_PAGE -> {
+                _uiState.update { it.copy(liveActionMessage = "Reloading active page") }
+                withContext(Dispatchers.Main) { tabManager.reloadOrStopActiveTab() }
+                delay(700L)
+                val wv = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
+                val screen = wv?.let { domBridgeController.waitForPageLoad(it, 8000L) }
+                JSONObject().put("ok", true).put("reloaded", true).apply {
+                    if (screen != null) put("screenState", screen)
+                }
+            }
+
+            McpToolNames.LIST_TABS -> {
+                val nonIncognito = tabManager.state.value.tabs.filterNot { it.isIncognito }
+                val arr = JSONArray()
+                for (t in nonIncognito) {
+                    arr.put(
+                        JSONObject()
+                            .put("tabId", t.id)
+                            .put("title", t.title)
+                            .put("url", t.url)
+                            .put("active", t.id == activeTab.id)
+                    )
+                }
+                JSONObject().put("ok", true).put("tabs", arr)
+            }
+
+            McpToolNames.OPEN_TAB -> {
+                val rawUrl = args.optString("url", "").trim()
+                val safeUrl = if (rawUrl.isNotBlank()) {
+                    val normalized = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else "https://$rawUrl"
+                    val guard = SensitiveDomainGuard.evaluateTabAccess(normalized, false, customBlockedDomainsProvider())
+                    if (guard is DomainGuardResult.Blocked) {
+                        return JSONObject().put("ok", false).put("error", guard.reason)
+                    }
+                    normalized
+                } else {
+                    BrandConfig.HOME_URI
+                }
+                _uiState.update { it.copy(liveActionMessage = "Opening new browser tab") }
+                val created = withContext(Dispatchers.Main) { tabManager.createNewTab(url = safeUrl, isIncognito = false) }
+                JSONObject().put("ok", true).put("tabId", created.id).put("url", created.url)
+            }
+
+            McpToolNames.SWITCH_TAB -> {
+                val targetId = args.optString("tabId", "").trim()
+                val target = tabManager.state.value.tabs.firstOrNull { it.id == targetId && !it.isIncognito }
+                    ?: return JSONObject().put("ok", false).put("error", "Non-incognito tab not found: $targetId")
+                _uiState.update { it.copy(liveActionMessage = "Switching tab") }
+                withContext(Dispatchers.Main) { tabManager.selectTab(target.id) }
+                JSONObject().put("ok", true).put("switchedTo", target.id).put("title", target.title)
+            }
+
+            McpToolNames.CLOSE_TAB -> {
+                val targetId = args.optString("tabId", "").trim().ifBlank { activeTab.id }
+                val target = tabManager.state.value.tabs.firstOrNull { it.id == targetId && !it.isIncognito }
+                    ?: return JSONObject().put("ok", false).put("error", "Tab not found: $targetId")
+                _uiState.update { it.copy(liveActionMessage = "Closing tab") }
+                withContext(Dispatchers.Main) { tabManager.closeTab(target.id) }
+                JSONObject().put("ok", true).put("closedTabId", target.id)
+            }
+
+            McpToolNames.CLOSE_DUPLICATE_TABS -> {
+                val nonIncognito = tabManager.state.value.tabs.filterNot { it.isIncognito }
+                val seenUrls = mutableSetOf<String>()
+                val toClose = mutableListOf<String>()
+                for (t in nonIncognito) {
+                    val key = t.url.trim().lowercase()
+                    if (key.isNotBlank() && !seenUrls.add(key)) {
+                        toClose.add(t.id)
+                    }
+                }
+                _uiState.update { it.copy(liveActionMessage = "Cleaning duplicate tabs") }
+                withContext(Dispatchers.Main) {
+                    for (id in toClose) {
+                        tabManager.closeTab(id)
+                    }
+                }
+                JSONObject().put("ok", true).put("closedCount", toClose.size)
+            }
+
+            McpToolNames.FILL_FORM_STEPS -> {
                 val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
                     ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
-                val fields = args.optJSONArray("fields") ?: args.optJSONArray("entries") ?: JSONArray()
-                _uiState.update { it.copy(liveActionMessage = "AI फॉर्म भर रहा है (${fields.length()} fields)...") }
-                val res = domBridgeController.fillPageBatch(webView, fields)
+                val fields = args.optJSONArray("fields") ?: args.optJSONArray("steps") ?: args.optJSONArray("entries")
+                val count = fields?.length() ?: 0
+                _uiState.update { it.copy(liveActionMessage = if (count > 0) "Filling $count form fields" else "Filling form fields") }
+                val res = domBridgeController.invokeBridgeTool(webView, toolName, args)
                 if (res.optBoolean("requiresHumanPause", false) || res.optBoolean("pausedForHuman", false)) {
                     val pauseObj = res.optJSONObject("pause")
                     val reason = SafetyPauseReason.fromRaw(pauseObj?.optString("reason") ?: res.optString("pauseReason"))
@@ -934,30 +1049,33 @@ class McpSessionManager(
                 res
             }
 
-            McpToolNames.SELECT_DROPDOWN -> {
+            McpToolNames.SELECT_OPTION -> {
                 val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
                     ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
-                val id = args.optString("navaiId", args.optString("id", ""))
-                val opt = args.optString("valueOrLabel", args.optString("optionTextOrValue", ""))
-                val waitMs = args.optLong("waitMs", args.optLong("waitForCascadeMs", 4500L))
-                _uiState.update { it.copy(liveActionMessage = "AI चुन रहा है: $opt") }
-                domBridgeController.selectDropdown(webView, id, opt, waitMs)
+                val opt = args.optString("valueOrLabel", args.optString("optionTextOrValue", args.optString("option", "")))
+                _uiState.update { it.copy(liveActionMessage = if (opt.isNotBlank()) "Selecting $opt" else "Selecting dropdown option") }
+                domBridgeController.invokeBridgeTool(webView, toolName, args)
             }
 
-            McpToolNames.CLICK_ELEMENT -> {
+            McpToolNames.CLICK_TARGET -> {
                 val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
                     ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
                 val id = args.optString("navaiId", args.optString("id", ""))
+                val textHint = args.optString("textMatch", args.optString("label", "")).trim()
                 val waitNavMs = args.optLong("waitForNavigationMs", 6000L).coerceIn(500L, 10_000L)
                 val beforeUrl = activeTab.url
 
-                _uiState.update { it.copy(liveActionMessage = "AI बटन दबा रहा है...") }
-                val res = domBridgeController.clickElement(webView, id)
+                _uiState.update {
+                    it.copy(
+                        liveActionMessage = if (textHint.isNotBlank()) "Clicking $textHint" else "Clicking target element"
+                    )
+                }
+                val res = domBridgeController.invokeBridgeTool(webView, toolName, args)
                 if (res.optBoolean("requiresHumanPause", false) || res.optBoolean("pausedForHuman", false)) {
                     val pauseObj = res.optJSONObject("pause")
                     val reason = SafetyPauseReason.fromRaw(pauseObj?.optString("reason") ?: res.optString("pauseReason"))
                     val msg = pauseObj?.optString("message").orEmpty().ifBlank { reason.defaultHindiEnglishPrompt }
-                    val resumed = awaitHumanStep(webView, reason, msg, id)
+                    val resumed = awaitHumanStep(webView, reason, msg, id.ifBlank { null })
                     res.put("resumedByUser", resumed)
                     return res
                 }
@@ -978,18 +1096,16 @@ class McpSessionManager(
                 res
             }
 
-            McpToolNames.EXECUTE_PAGE_WORKFLOW -> {
+            McpToolNames.EXECUTE_STEP_PLAN -> {
                 val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
                     ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
-                val fillArr = args.optJSONArray("fill")
-                val ddArr = args.optJSONArray("dropdowns")
                 val clickNextId = args.optString("clickNextId", "").ifBlank { null }
 
-                _uiState.update { it.copy(liveActionMessage = "AI मल्टी-स्टेप पेज भर रहा है (Batch Workflow)...") }
-                val wfRes = domBridgeController.executePageWorkflow(webView, fillArr, ddArr, clickNextId)
-                if (wfRes.optBoolean("requiresHumanPause", false)) {
+                _uiState.update { it.copy(liveActionMessage = "Running multi-step page plan") }
+                val wfRes = domBridgeController.invokeBridgeTool(webView, toolName, args, 20_000L)
+                if (wfRes.optBoolean("requiresHumanPause", false) || wfRes.optBoolean("pausedForHuman", false)) {
                     val pauseObj = wfRes.optJSONObject("pause")
-                    val reason = SafetyPauseReason.fromRaw(pauseObj?.optString("reason"))
+                    val reason = SafetyPauseReason.fromRaw(pauseObj?.optString("reason") ?: wfRes.optString("pauseReason"))
                     val msg = pauseObj?.optString("message").orEmpty().ifBlank { reason.defaultHindiEnglishPrompt }
                     val targetId = pauseObj?.optString("targetNavaiId")?.ifBlank { null }
                     val resumed = awaitHumanStep(webView, reason, msg, targetId)
@@ -1006,85 +1122,41 @@ class McpSessionManager(
                 wfRes
             }
 
-            McpToolNames.SCROLL_AND_READ -> {
+            McpToolNames.SCROLL_PAGE -> {
                 val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
                     ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
                 val dir = args.optString("direction", "down")
-                val navaiId = args.optString("navaiId", "").ifBlank { null }
-                val amount = args.optInt("amountPx", 520)
-                _uiState.update { it.copy(liveActionMessage = "AI पेज पढ़ रहा है (Scrolling)...") }
-                domBridgeController.scrollAndRead(webView, dir, navaiId, amount)
+                _uiState.update { it.copy(liveActionMessage = "Scrolling page $dir") }
+                domBridgeController.invokeBridgeTool(webView, toolName, args)
             }
 
-            McpToolNames.NAVIGATE_CONTROLS -> {
+            McpToolNames.LEGACY_NAVIGATE_CONTROLS -> {
                 val action = args.optString("action", "").trim().lowercase()
                 when (action) {
-                    "back" -> {
-                        val moved = withContext(Dispatchers.Main) { tabManager.goBackInActiveTab() }
-                        JSONObject().put("ok", true).put("action", "back").put("navigated", moved)
-                    }
-                    "forward" -> {
-                        withContext(Dispatchers.Main) { tabManager.goForwardInActiveTab() }
-                        JSONObject().put("ok", true).put("action", "forward")
-                    }
-                    "reload" -> {
-                        withContext(Dispatchers.Main) { tabManager.reloadOrStopActiveTab() }
-                        delay(700L)
-                        val wv = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
-                        val screen = wv?.let { domBridgeController.waitForPageLoad(it, 8000L) }
-                        JSONObject().put("ok", true).put("action", "reload").apply {
-                            if (screen != null) put("screenState", screen)
-                        }
-                    }
-                    "list_tabs" -> {
-                        val nonIncognito = tabManager.state.value.tabs.filterNot { it.isIncognito }
-                        val arr = JSONArray()
-                        for (t in nonIncognito) {
-                            arr.put(
-                                JSONObject()
-                                    .put("tabId", t.id)
-                                    .put("title", t.title)
-                                    .put("url", t.url)
-                                    .put("active", t.id == activeTab.id)
-                            )
-                        }
-                        JSONObject().put("ok", true).put("tabs", arr)
-                    }
-                    "switch_tab" -> {
-                        val targetId = args.optString("tabId", "").trim()
-                        val target = tabManager.state.value.tabs.firstOrNull { it.id == targetId && !it.isIncognito }
-                            ?: return JSONObject().put("ok", false).put("error", "Non-incognito tab not found: $targetId")
-                        withContext(Dispatchers.Main) { tabManager.selectTab(target.id) }
-                        JSONObject().put("ok", true).put("switchedTo", target.id).put("title", target.title)
-                    }
-                    "new_tab" -> {
-                        val rawUrl = args.optString("url", "").trim()
-                        val safeUrl = if (rawUrl.isNotBlank()) {
-                            val normalized = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else "https://$rawUrl"
-                            val guard = SensitiveDomainGuard.evaluateTabAccess(normalized, false, customBlockedDomainsProvider())
-                            if (guard is DomainGuardResult.Blocked) {
-                                return JSONObject().put("ok", false).put("error", guard.reason)
-                            }
-                            normalized
-                        } else {
-                            BrandConfig.HOME_URI
-                        }
-                        val created = withContext(Dispatchers.Main) { tabManager.createNewTab(url = safeUrl, isIncognito = false) }
-                        JSONObject().put("ok", true).put("tabId", created.id).put("url", created.url)
-                    }
+                    "back" -> executeMcpTool(McpToolNames.NAVIGATE_BACK_FORWARD, JSONObject().put("direction", "back"))
+                    "forward" -> executeMcpTool(McpToolNames.NAVIGATE_BACK_FORWARD, JSONObject().put("direction", "forward"))
+                    "reload" -> executeMcpTool(McpToolNames.RELOAD_PAGE, JSONObject())
+                    "list_tabs" -> executeMcpTool(McpToolNames.LIST_TABS, JSONObject())
+                    "switch_tab" -> executeMcpTool(McpToolNames.SWITCH_TAB, args)
+                    "new_tab" -> executeMcpTool(McpToolNames.OPEN_TAB, args)
                     else -> JSONObject().put("ok", false).put("error", "Unsupported navigate action: $action")
                 }
             }
 
-            McpToolNames.WAIT_FOR_PAGE_LOAD -> {
+            McpToolNames.WAIT_FOR_CONDITION -> {
                 val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
                     ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
+                val condition = args.optString("condition", "page_load").trim().lowercase()
                 val timeoutMs = args.optLong("timeoutMs", 10_000L)
-                _uiState.update { it.copy(liveActionMessage = "AI पेज लोड होने का इंतज़ार कर रहा है...") }
-                domBridgeController.waitForPageLoad(webView, timeoutMs)
+                _uiState.update { it.copy(liveActionMessage = "Waiting for page update") }
+                if (condition == "page_load" || condition.isBlank()) {
+                    domBridgeController.waitForPageLoad(webView, timeoutMs)
+                } else {
+                    domBridgeController.invokeBridgeTool(webView, toolName, args, timeoutMs + 2000L)
+                }
             }
 
-            McpToolNames.REQUEST_HUMAN_PERMISSION -> {
+            McpToolNames.REQUEST_HUMAN_STEP -> {
                 val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
                 val reason = SafetyPauseReason.fromRaw(args.optString("reason", "USER_REVIEW"))
                 val message = args.optString("message", "").ifBlank { reason.defaultHindiEnglishPrompt }
@@ -1096,7 +1168,56 @@ class McpSessionManager(
                     .put("reason", reason.name)
             }
 
-            else -> JSONObject().put("ok", false).put("error", "Unsupported tool")
+            // All remaining 32-tool DOM primitives delegated directly to navai_dom_bridge.js v1.4.0 invoke()
+            McpToolNames.READ_VIEWPORT,
+            McpToolNames.READ_FULL_PAGE,
+            McpToolNames.EXTRACT_TABLE,
+            McpToolNames.EXTRACT_CARDS,
+            McpToolNames.EXTRACT_LINKS_AND_MEDIA,
+            McpToolNames.READ_PDF_OR_CANVAS,
+            McpToolNames.GET_PAGE_DIFF,
+            McpToolNames.SCROLL_TO_ELEMENT,
+            McpToolNames.TYPE_TEXT,
+            McpToolNames.SET_DATE_OR_SLIDER,
+            McpToolNames.PRESS_KEY,
+            McpToolNames.CONTROL_MEDIA,
+            McpToolNames.FIND_IN_PAGE,
+            McpToolNames.GET_CLOCK_AND_LOCALE,
+            McpToolNames.CLEAR_HIGHLIGHTS -> {
+                val webView = withContext(Dispatchers.Main) { tabManager.getActiveWebView() }
+                    ?: return JSONObject().put("ok", false).put("error", "No webpage loaded")
+                val label = when (toolName) {
+                    McpToolNames.READ_VIEWPORT -> "Reading visible screen text"
+                    McpToolNames.READ_FULL_PAGE -> "Reading full page content"
+                    McpToolNames.EXTRACT_TABLE -> "Extracting table rows"
+                    McpToolNames.EXTRACT_CARDS -> "Scanning product and result cards"
+                    McpToolNames.EXTRACT_LINKS_AND_MEDIA -> "Collecting links and media"
+                    McpToolNames.READ_PDF_OR_CANVAS -> "Reading PDF and canvas labels"
+                    McpToolNames.GET_PAGE_DIFF -> "Checking page updates"
+                    McpToolNames.SCROLL_TO_ELEMENT -> "Scrolling target into view"
+                    McpToolNames.TYPE_TEXT -> "Typing into input field"
+                    McpToolNames.SET_DATE_OR_SLIDER -> "Setting date or slider"
+                    McpToolNames.PRESS_KEY -> "Sending keyboard key"
+                    McpToolNames.CONTROL_MEDIA -> "Controlling media playback"
+                    McpToolNames.FIND_IN_PAGE -> "Finding text on page"
+                    McpToolNames.GET_CLOCK_AND_LOCALE -> "Reading clock and locale"
+                    McpToolNames.CLEAR_HIGHLIGHTS -> "Clearing visual highlights"
+                    else -> "Executing browser action"
+                }
+                _uiState.update { it.copy(liveActionMessage = label) }
+                val res = domBridgeController.invokeBridgeTool(webView, toolName, args)
+                if (res.optBoolean("requiresHumanPause", false) || res.optBoolean("pausedForHuman", false)) {
+                    val pauseObj = res.optJSONObject("pause")
+                    val reason = SafetyPauseReason.fromRaw(pauseObj?.optString("reason") ?: res.optString("pauseReason"))
+                    val msg = pauseObj?.optString("message").orEmpty().ifBlank { reason.defaultHindiEnglishPrompt }
+                    val targetId = pauseObj?.optString("targetNavaiId")?.ifBlank { null }
+                    val resumed = awaitHumanStep(webView, reason, msg, targetId)
+                    res.put("resumedByUser", resumed)
+                }
+                res
+            }
+
+            else -> JSONObject().put("ok", false).put("error", "Unsupported tool: $toolName")
         }
     }
 

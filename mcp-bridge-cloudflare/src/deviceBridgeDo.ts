@@ -1,16 +1,18 @@
-import { ASSISTANT_GUIDANCE, UNIFIED_BROWSER_TOOLS, resolveToolName } from './toolsSchema';
+import { ASSISTANT_GUIDANCE, NAVAI_BRIDGE_VERSION, UNIFIED_BROWSER_TOOLS, isReadOnlyTool, resolveToolName } from './toolsSchema';
 import { renderOAuthAuthorizePage } from './oauthHtml';
 
 export interface Env {
   DEVICE_BRIDGE: DurableObjectNamespace;
   MAX_DAILY_CALLS?: string;
+  OFFLINE_QUEUE_WAIT_MS?: string;
 }
 
-const DEFAULT_MAX_DAILY_CALLS = 400;
+const DEFAULT_MAX_DAILY_CALLS = 600;
 const MAX_PAYLOAD_BYTES = 64 * 1024; // 64KB
 const TOOL_CALL_TIMEOUT_MS = 90_000;
-const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24h (renewable via refresh_token)
-const REFRESH_TOKEN_TTL_MS = 180 * 24 * 60 * 60 * 1000; // 180 days (until Terminate)
+const DEFAULT_OFFLINE_QUEUE_WAIT_MS = 60_000; // Hold calls up to 60s while browser reconnects cleanly
+const ACCESS_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days pinned (revoked immediately on Terminate/Rotate)
+const REFRESH_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days pinned (until Terminate)
 const AUTH_CODE_TTL_MS = 5 * 60 * 1000; // 5 min
 
 interface PendingCall {
@@ -114,6 +116,14 @@ export class DeviceBridgeDO {
   private readonly ctx: DurableObjectStateLike;
   private readonly env: Env;
   private readonly pendingCalls = new Map<string, PendingCall>();
+  private readonly socketWaiters: Array<(ws: WebSocket | null) => void> = [];
+  private readonly startedAt = Date.now();
+  private totalCallsCount = 0;
+  private reconnectsCount = 0;
+  private dropsCount = 0;
+  private queuedDeliveriesCount = 0;
+  private totalLatencyMs = 0;
+  private hasEverConnected = false;
   private initialized = false;
 
   constructor(ctx: DurableObjectStateLike, env: Env) {
@@ -203,7 +213,67 @@ export class DeviceBridgeDO {
         call_count INTEGER NOT NULL DEFAULT 0
       )
     `);
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS revoked_tokens (
+        token_hash TEXT PRIMARY KEY,
+        connector_id TEXT NOT NULL,
+        revoked_at INTEGER NOT NULL
+      )
+    `);
     this.initialized = true;
+  }
+
+  private getOfflineQueueWaitMs(): number {
+    const parsed = Number(this.env.OFFLINE_QUEUE_WAIT_MS || DEFAULT_OFFLINE_QUEUE_WAIT_MS);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.min(parsed, 60_000) : DEFAULT_OFFLINE_QUEUE_WAIT_MS;
+  }
+
+  private buildHealthSnapshot(): Record<string, unknown> {
+    const online = this.getActiveDeviceSocket() !== null;
+    const avgLatencyMs =
+      this.totalCallsCount > 0 ? Math.round(this.totalLatencyMs / this.totalCallsCount) : 0;
+    return {
+      ok: true,
+      version: NAVAI_BRIDGE_VERSION,
+      online,
+      socketState: online ? 'connected' : this.socketWaiters.length > 0 ? 'reconnecting_queue' : 'offline',
+      queuedRequestsWaiting: this.socketWaiters.length,
+      totalCalls: this.totalCallsCount,
+      reconnects: this.reconnectsCount,
+      drops: this.dropsCount,
+      queuedDeliveries: this.queuedDeliveriesCount,
+      avgLatencyMs,
+      uptimeMs: Math.max(0, Date.now() - this.startedAt),
+      zeroPii: true,
+    };
+  }
+
+  private notifySocketWaiters(ws: WebSocket): void {
+    while (this.socketWaiters.length > 0) {
+      const resolve = this.socketWaiters.shift();
+      if (resolve) resolve(ws);
+    }
+  }
+
+  private waitForDeviceSocket(timeoutMs: number): Promise<WebSocket | null> {
+    const existing = this.getActiveDeviceSocket();
+    if (existing) return Promise.resolve(existing);
+    if (timeoutMs <= 0) return Promise.resolve(null);
+
+    return new Promise<WebSocket | null>((resolve) => {
+      let settled = false;
+      const done = (ws: WebSocket | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const idx = this.socketWaiters.indexOf(onReady);
+        if (idx >= 0) this.socketWaiters.splice(idx, 1);
+        resolve(ws);
+      };
+      const onReady = (ws: WebSocket | null) => done(ws);
+      const timer = setTimeout(() => done(null), timeoutMs);
+      this.socketWaiters.push(onReady);
+    });
   }
 
   private getMaxDailyCalls(): number {
@@ -247,9 +317,19 @@ export class DeviceBridgeDO {
 
   private async authenticateConnectorToken(
     rawToken: string | null
-  ): Promise<{ connectorId: string; label: string; via: 'bearer' | 'oauth' } | null> {
-    if (!rawToken) return null;
+  ): Promise<
+    | { ok: true; connectorId: string; label: string; via: 'bearer' | 'oauth' }
+    | { ok: false; terminatedForever: boolean }
+  > {
+    if (!rawToken) return { ok: false, terminatedForever: false };
     const hash = await sha256Hex(rawToken);
+
+    const revokedRows = this.ctx.storage.sql
+      .exec('SELECT connector_id FROM revoked_tokens WHERE token_hash = ?', hash)
+      .toArray();
+    if (revokedRows.length > 0) {
+      return { ok: false, terminatedForever: true };
+    }
 
     if (rawToken.startsWith('navai_oat_')) {
       const tokenRows = this.ctx.storage.sql
@@ -261,12 +341,14 @@ export class DeviceBridgeDO {
           hash
         )
         .toArray();
-      if (tokenRows.length === 0) return null;
+      if (tokenRows.length === 0) return { ok: false, terminatedForever: false };
       const row = tokenRows[0];
-      if (Number(row.revoked) !== 0) return null;
-      if (String(row.status) !== 'ACTIVE') return null;
-      if (Number(row.expires_at) < Date.now()) return null;
+      if (Number(row.revoked) !== 0 || String(row.status) !== 'ACTIVE') {
+        return { ok: false, terminatedForever: true };
+      }
+      if (Number(row.expires_at) < Date.now()) return { ok: false, terminatedForever: false };
       return {
+        ok: true,
         connectorId: String(row.connector_id),
         label: String(row.label || 'OAuth AI'),
         via: 'oauth',
@@ -276,10 +358,11 @@ export class DeviceBridgeDO {
     const connRows = this.ctx.storage.sql
       .exec('SELECT id, label, status FROM connectors WHERE token_hash = ?', hash)
       .toArray();
-    if (connRows.length === 0) return null;
+    if (connRows.length === 0) return { ok: false, terminatedForever: false };
     const conn = connRows[0];
-    if (String(conn.status) !== 'ACTIVE') return null;
+    if (String(conn.status) !== 'ACTIVE') return { ok: false, terminatedForever: true };
     return {
+      ok: true,
       connectorId: String(conn.id),
       label: String(conn.label || 'AI Connector'),
       via: 'bearer',
@@ -333,46 +416,89 @@ export class DeviceBridgeDO {
     return null;
   }
 
+  private async dispatchSingleAttempt(
+    ws: WebSocket,
+    connector: { connectorId: string; label: string },
+    toolName: string,
+    args: Record<string, unknown>
+  ): Promise<unknown> {
+    const callId = randomHex(8);
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingCalls.delete(callId);
+        reject(new Error(`Timeout waiting for NavAI Browser on ${toolName}`));
+      }, TOOL_CALL_TIMEOUT_MS);
+      this.pendingCalls.set(callId, { resolve, reject, timer });
+      ws.send(
+        JSON.stringify({
+          type: 'tool_call',
+          callId,
+          name: toolName,
+          arguments: args || {},
+          connectorId: connector.connectorId,
+          connectorLabel: connector.label,
+        })
+      );
+    });
+  }
+
   private async dispatchToolToDevice(
     connector: { connectorId: string; label: string },
     toolName: string,
     args: Record<string, unknown>
   ): Promise<{ ok: true; data: unknown } | { ok: false; offline?: boolean; error: string }> {
-    const ws = this.getActiveDeviceSocket();
-    if (!ws) {
-      return {
-        ok: false,
-        offline: true,
-        error:
-          'NavAI Browser is currently offline on your device. Please open NavAI Browser on your Android phone or PC Desktop and tap Connect / Start Live Bridge.',
-      };
+    // Handle zero-PII bridge health directly even during transient browser sleep
+    if (toolName === 'navai_get_bridge_health') {
+      this.recordConnectorUsage(connector.connectorId);
+      return { ok: true, data: this.buildHealthSnapshot() };
     }
 
-    const callId = randomHex(8);
-    try {
-      const result = await new Promise<unknown>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          this.pendingCalls.delete(callId);
-          reject(new Error(`Timeout waiting for NavAI Browser on ${toolName}`));
-        }, TOOL_CALL_TIMEOUT_MS);
-        this.pendingCalls.set(callId, { resolve, reject, timer });
-        ws.send(
-          JSON.stringify({
-            type: 'tool_call',
-            callId,
-            name: toolName,
-            arguments: args || {},
-            connectorId: connector.connectorId,
-            connectorLabel: connector.label,
-          })
-        );
-      });
-      this.recordConnectorUsage(connector.connectorId);
-      return { ok: true, data: result };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Tool execution failed';
-      return { ok: false, error: msg };
+    const startedMs = Date.now();
+    const canRetryRead = isReadOnlyTool(toolName);
+    const maxAttempts = canRetryRead ? 3 : 1;
+    const backoffDelays = [350, 850];
+    const queueBudgetMs = this.getOfflineQueueWaitMs();
+
+    let lastError = 'Tool execution failed';
+    let wasOffline = false;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let ws = this.getActiveDeviceSocket();
+      if (!ws) {
+        ws = await this.waitForDeviceSocket(queueBudgetMs);
+        if (ws) {
+          this.queuedDeliveriesCount += 1;
+        }
+      }
+
+      if (!ws) {
+        wasOffline = true;
+        lastError =
+          'NavAI Browser stayed offline beyond the 60-second reconnect window. Open NavAI Browser on your Android phone or PC Desktop and tap Connect Live Bridge.';
+        break;
+      }
+
+      try {
+        const result = await this.dispatchSingleAttempt(ws, connector, toolName, args);
+        const elapsed = Math.max(1, Date.now() - startedMs);
+        this.totalCallsCount += 1;
+        this.totalLatencyMs += elapsed;
+        this.recordConnectorUsage(connector.connectorId);
+        return { ok: true, data: result };
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'Tool execution failed';
+        // Never retry if user pressed Emergency STOP
+        if (lastError.includes('Emergency STOP')) {
+          return { ok: false, error: lastError };
+        }
+        if (attempt < maxAttempts - 1) {
+          const waitMs = backoffDelays[attempt] || 850;
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
+      }
     }
+
+    return { ok: false, offline: wasOffline, error: lastError };
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -411,15 +537,20 @@ export class DeviceBridgeDO {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server, ['device']);
+      if (this.hasEverConnected) {
+        this.reconnectsCount += 1;
+      }
+      this.hasEverConnected = true;
       server.send(
         JSON.stringify({
           type: 'bridge_connected',
           deviceId,
-          protocol: 'navai-v1.3.0',
+          protocol: `navai-v${NAVAI_BRIDGE_VERSION}`,
           zeroPii: true,
           ts: Date.now(),
         })
       );
+      this.notifySocketWaiters(server);
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -469,9 +600,10 @@ export class DeviceBridgeDO {
       return jsonResponse(request, {
         ok: true,
         service: 'navai-mcp-bridge',
-        version: '1.3.0',
+        version: NAVAI_BRIDGE_VERSION,
         deviceId,
         online: this.getActiveDeviceSocket() !== null,
+        health: this.buildHealthSnapshot(),
         serverTime: Date.now(),
       });
     }
@@ -586,6 +718,34 @@ export class DeviceBridgeDO {
       const freshHash = await sha256Hex(freshBearer);
       const freshPrefix = `${freshBearer.slice(0, 18)}...${freshBearer.slice(-4)}`;
 
+      const prevTokens = this.ctx.storage.sql
+        .exec('SELECT token_hash FROM connectors WHERE id = ?', connectorId)
+        .toArray();
+      const nowRotate = Date.now();
+      for (const row of prevTokens) {
+        if (row.token_hash) {
+          this.ctx.storage.sql.exec(
+            'INSERT OR REPLACE INTO revoked_tokens (token_hash, connector_id, revoked_at) VALUES (?, ?, ?)',
+            String(row.token_hash),
+            connectorId,
+            nowRotate
+          );
+        }
+      }
+      const prevOauth = this.ctx.storage.sql
+        .exec('SELECT token_hash FROM oauth_tokens WHERE connector_id = ?', connectorId)
+        .toArray();
+      for (const row of prevOauth) {
+        if (row.token_hash) {
+          this.ctx.storage.sql.exec(
+            'INSERT OR REPLACE INTO revoked_tokens (token_hash, connector_id, revoked_at) VALUES (?, ?, ?)',
+            String(row.token_hash),
+            connectorId,
+            nowRotate
+          );
+        }
+      }
+
       this.ctx.storage.sql.exec(
         'UPDATE connectors SET token_hash = ?, token_prefix = ? WHERE id = ?',
         freshHash,
@@ -604,14 +764,47 @@ export class DeviceBridgeDO {
       });
     }
 
-    // DELETE /api/device/connectors/:id (Permanent Terminate — purges tokens, codes, and connector record forever)
+    // DELETE /api/device/connectors/:id (Permanent Terminate — records hashes in revoked_tokens & purges forever)
     const deleteMatch = path.match(/^\/api\/device\/connectors\/([a-zA-Z0-9_-]+)$/);
     if (deleteMatch && request.method === 'DELETE') {
       const connectorId = deleteMatch[1];
+      const nowTerm = Date.now();
+      const connHashes = this.ctx.storage.sql
+        .exec('SELECT token_hash FROM connectors WHERE id = ?', connectorId)
+        .toArray();
+      for (const row of connHashes) {
+        if (row.token_hash) {
+          this.ctx.storage.sql.exec(
+            'INSERT OR REPLACE INTO revoked_tokens (token_hash, connector_id, revoked_at) VALUES (?, ?, ?)',
+            String(row.token_hash),
+            connectorId,
+            nowTerm
+          );
+        }
+      }
+      const oauthHashes = this.ctx.storage.sql
+        .exec('SELECT token_hash FROM oauth_tokens WHERE connector_id = ?', connectorId)
+        .toArray();
+      for (const row of oauthHashes) {
+        if (row.token_hash) {
+          this.ctx.storage.sql.exec(
+            'INSERT OR REPLACE INTO revoked_tokens (token_hash, connector_id, revoked_at) VALUES (?, ?, ?)',
+            String(row.token_hash),
+            connectorId,
+            nowTerm
+          );
+        }
+      }
       this.ctx.storage.sql.exec('DELETE FROM oauth_tokens WHERE connector_id = ?', connectorId);
       this.ctx.storage.sql.exec('DELETE FROM oauth_codes WHERE connector_id = ?', connectorId);
       this.ctx.storage.sql.exec('DELETE FROM connectors WHERE id = ?', connectorId);
-      return jsonResponse(request, { ok: true, id: connectorId, status: 'TERMINATED', deleted: true });
+      return jsonResponse(request, {
+        ok: true,
+        id: connectorId,
+        status: 'TERMINATED',
+        terminatedForever: true,
+        deleted: true,
+      });
     }
 
     // PATCH /api/device/connectors/:id/rename
@@ -735,9 +928,17 @@ export class DeviceBridgeDO {
       }
 
       const connector = await this.authenticateConnectorToken(bearerToken);
-      if (!connector) {
+      if (!connector.ok) {
         if (contentType.includes('application/json')) {
-          return jsonResponse(request, { error: 'invalid_token', error_description: 'Invalid or revoked NavAI Bearer Token' }, 401);
+          return jsonResponse(
+            request,
+            {
+              error: connector.terminatedForever ? 'authorization_required' : 'invalid_token',
+              terminatedForever: connector.terminatedForever,
+              error_description: 'Invalid or revoked NavAI Bearer Token',
+            },
+            401
+          );
         }
         const html = renderOAuthAuthorizePage({
           clientId,
@@ -975,17 +1176,27 @@ export class DeviceBridgeDO {
 
   private async handleMcpEndpoint(request: Request, url: URL): Promise<Response> {
     const token = this.extractBearerOrQueryToken(request, url);
-    const connector = await this.authenticateConnectorToken(token);
-    if (!connector) {
+    const authResult = await this.authenticateConnectorToken(token);
+    if (!authResult.ok) {
+      const msg = authResult.terminatedForever
+        ? 'Connector was permanently terminated by user. Re-authorize in NavAI Browser.'
+        : 'Unauthorized or unrecognized NavAI connector token.';
       return jsonResponse(
         request,
-        { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized or terminated NavAI connector token' } },
+        {
+          error: 'authorization_required',
+          terminatedForever: authResult.terminatedForever,
+          jsonrpc: '2.0',
+          id: null,
+          errorDetail: { code: -32001, message: msg },
+        },
         401,
         {
-          'WWW-Authenticate': `Bearer resource_metadata="${url.origin}/.well-known/oauth-protected-resource"`,
+          'WWW-Authenticate': `Bearer error="invalid_token", resource_metadata="${url.origin}/.well-known/oauth-protected-resource"`,
         }
       );
     }
+    const connector = authResult;
 
     // Streamable HTTP SSE support for clients that open GET /api/mcp
     if (request.method === 'GET') {
@@ -995,7 +1206,7 @@ export class DeviceBridgeDO {
         start(controller) {
           controller.enqueue(
             encoder.encode(
-              `event: ready\ndata: ${JSON.stringify({ service: 'navai-browser-mcp', version: '1.3.0', connector: connector.label })}\n\n`
+              `event: ready\ndata: ${JSON.stringify({ service: 'navai-browser-mcp', version: NAVAI_BRIDGE_VERSION, connector: connector.label })}\n\n`
             )
           );
           controller.close();
@@ -1051,7 +1262,7 @@ export class DeviceBridgeDO {
           capabilities: { tools: { listChanged: false } },
           serverInfo: {
             name: 'navai-browser-live-bridge',
-            version: '1.3.0',
+            version: NAVAI_BRIDGE_VERSION,
           },
           instructions: ASSISTANT_GUIDANCE,
         },
@@ -1140,10 +1351,22 @@ export class DeviceBridgeDO {
     }
 
     const token = this.extractBearerOrQueryToken(request, url);
-    const connector = await this.authenticateConnectorToken(token);
-    if (!connector) {
-      return jsonResponse(request, { ok: false, error: 'Unauthorized or terminated connector token' }, 401);
+    const authResult = await this.authenticateConnectorToken(token);
+    if (!authResult.ok) {
+      return jsonResponse(
+        request,
+        {
+          ok: false,
+          error: 'authorization_required',
+          terminatedForever: authResult.terminatedForever,
+          message: authResult.terminatedForever
+            ? 'Connector was permanently terminated by user. Re-authorize in NavAI Browser.'
+            : 'Unauthorized or unrecognized NavAI connector token.',
+        },
+        401
+      );
     }
+    const connector = authResult;
 
     const slug = url.pathname.replace(/^\/api\/v1\/browser\//, '').replace(/\/+$/, '');
     const resolvedTool = resolveToolName(slug);
@@ -1193,6 +1416,9 @@ export class DeviceBridgeDO {
 
   // WebSocket Hibernation API handlers
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (this.socketWaiters.length > 0) {
+      this.notifySocketWaiters(ws);
+    }
     const raw = typeof message === 'string' ? message : new TextDecoder().decode(message);
     if (raw === 'ping') {
       ws.send('pong');
@@ -1238,6 +1464,7 @@ export class DeviceBridgeDO {
   }
 
   async webSocketClose(_ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): Promise<void> {
+    this.dropsCount += 1;
     for (const [callId, pending] of this.pendingCalls.entries()) {
       clearTimeout(pending.timer);
       pending.reject(new Error('NavAI Browser disconnected from live bridge'));
@@ -1246,6 +1473,7 @@ export class DeviceBridgeDO {
   }
 
   async webSocketError(_ws: WebSocket, _error: unknown): Promise<void> {
+    this.dropsCount += 1;
     for (const [callId, pending] of this.pendingCalls.entries()) {
       clearTimeout(pending.timer);
       pending.reject(new Error('NavAI Browser WebSocket error'));

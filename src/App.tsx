@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { EyeOff, Monitor, Smartphone } from 'lucide-react';
+import { ClipboardCopy, EyeOff, Monitor, Smartphone, Sun } from 'lucide-react';
 import {
   BRAND_CONFIG,
   normalizeInputToUrl,
@@ -34,10 +34,10 @@ import {
   parseZeroMcpAiJson,
   SafetyPauseReason,
 } from './core/mcpGuard';
+import { copyMasterPromptToClipboard } from './data/masterPrompt';
 import { RtpsFormState, WebMcpState } from './components/McpConnectModal';
 import { BrowserPrefsState, InteractiveBrowser } from './components/InteractiveBrowser';
 import { DesktopBrowser } from './components/DesktopBrowser';
-import { AndroidCompanionPanel, CompanionSection } from './components/AndroidCompanionPanel';
 import { NavAiLogo } from './components/NavAiLogo';
 import { OfflineIndicator, PWAInstallButton } from './components/PwaControls';
 
@@ -62,10 +62,12 @@ function loadStored<T>(key: string, fallback: T): T {
 
 export default function App() {
   const [tabsState, setTabsState] = useState<TabsState>(() => createInitialTabsState());
-  const [canvasMode, setCanvasMode] = useState<'mobile' | 'desktop'>('mobile');
-  const [companionSection, setCompanionSection] = useState<CompanionSection>('overview');
-  const [mobileView, setMobileView] = useState<'browser' | 'companion'>('browser');
+  const [canvasMode, setCanvasMode] = useState<'mobile' | 'desktop'>(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'desktop' : 'mobile'
+  );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const [closedTabsStack, setClosedTabsStack] = useState<Array<{ url: string; title: string }>>([]);
 
   const [blockedAdsTotal, setBlockedAdsTotal] = useState<number>(12);
   const [prefs, setPrefs] = useState<BrowserPrefsState>(() =>
@@ -85,6 +87,8 @@ export default function App() {
       blockScreenshotsInPrivateTabs: true,
       autoClearOnExitEnabled: false,
       maxActiveTabs: 4,
+      keepScreenAwakeDuringAi: true,
+      keepScreenAwakeManual: false,
     })
   );
 
@@ -221,7 +225,7 @@ export default function App() {
     );
     const portal =
       normalized === BRAND_CONFIG.homeUri ? null : resolvePortalContent(normalized);
-    const nextTitle = portal ? portal.title : 'Speed Dial';
+    const nextTitle = portal ? portal.title : 'New Tab';
 
     setTabsState((prev) => navigateTab(prev, activeTab.id, normalized, nextTitle));
 
@@ -238,42 +242,65 @@ export default function App() {
     }
   };
 
-  const handleNewTab = (incognito: boolean) => {
+  const handleNewTab = (incognito: boolean, groupName?: string) => {
     const { state } = createTab(tabsState, {
       url: BRAND_CONFIG.homeUri,
       isIncognito: incognito,
       isDesktopMode: prefs.defaultDesktopMode,
+      groupName,
+      selectImmediately: true,
     });
     setTabsState(state);
-    setMobileView('browser');
     if (incognito) notify('Incognito tab opened');
   };
 
-  const handleOpenUrlInNewTab = (rawInput: string, incognito: boolean, groupLabel?: string) => {
+  const handleOpenUrlInNewTab = (
+    rawInput: string,
+    incognito: boolean,
+    groupLabel?: string,
+    selectImmediately = true
+  ) => {
     const normalized = upgradeToHttpsIfEnabled(
       normalizeInputToUrl(rawInput, prefs.searchEngine),
       prefs.alwaysUseHttps ?? true
     );
     const portal =
       normalized === BRAND_CONFIG.homeUri ? null : resolvePortalContent(normalized);
-    const nextTitle = portal ? portal.title : 'Speed Dial';
+    const nextTitle = portal ? portal.title : 'New Tab';
 
     setTabsState((prev) => {
-      const created = createTab(prev, {
+      const currentActive = prev.tabs.find((t) => t.id === prev.activeTabId);
+      const effectiveGroup =
+        !incognito && groupLabel
+          ? currentActive?.groupName || groupLabel
+          : undefined;
+
+      const baseState: TabsState =
+        effectiveGroup && currentActive && !currentActive.groupName
+          ? {
+              ...prev,
+              tabs: prev.tabs.map((t) =>
+                t.id === currentActive.id ? { ...t, groupName: effectiveGroup } : t
+              ),
+            }
+          : prev;
+
+      const created = createTab(baseState, {
         url: normalized,
         isIncognito: incognito,
         isDesktopMode: prefs.defaultDesktopMode,
+        groupName: effectiveGroup,
+        selectImmediately,
       });
       return {
         ...created.state,
         tabs: created.state.tabs.map((t) =>
           t.id === created.tab.id
-            ? { ...t, title: groupLabel ? `[${groupLabel}] ${nextTitle}` : nextTitle }
+            ? { ...t, title: nextTitle, groupName: effectiveGroup }
             : t
         ),
       };
     });
-    setMobileView('browser');
 
     if (!incognito && prefs.saveHistoryEnabled && normalized !== BRAND_CONFIG.homeUri) {
       setHistory((prev) => [
@@ -290,17 +317,53 @@ export default function App() {
       incognito
         ? `Opened in Private Tab: ${nextTitle}`
         : groupLabel
-          ? `Opened in ${groupLabel}: ${nextTitle}`
+          ? `Added to Tab Group: ${nextTitle}`
           : `Opened in New Tab: ${nextTitle}`
     );
   };
 
   const handleCloseTab = (tabId: string) => {
+    const closing = tabsState.tabs.find((t) => t.id === tabId);
+    if (closing && !closing.isIncognito && closing.url !== BRAND_CONFIG.homeUri) {
+      setClosedTabsStack((prev) =>
+        [{ url: closing.url, title: closing.title }, ...prev].slice(0, 15)
+      );
+    }
     const { state, wipedLastIncognito } = closeTab(tabsState, tabId);
     setTabsState(state);
     if (wipedLastIncognito) {
       notify('Incognito session data wiped');
     }
+  };
+
+  const handleReopenClosedTab = () => {
+    const [lastClosed, ...rest] = closedTabsStack;
+    if (!lastClosed) {
+      notify('No recently closed tab to reopen');
+      return;
+    }
+    setClosedTabsStack(rest);
+    handleOpenUrlInNewTab(lastClosed.url, false, undefined, true);
+  };
+
+  const handleSwitchTabDelta = (delta: number) => {
+    setTabsState((prev) => {
+      if (prev.tabs.length <= 1) return prev;
+      const idx = prev.tabs.findIndex((t) => t.id === prev.activeTabId);
+      const nextIdx = (idx + delta + prev.tabs.length) % prev.tabs.length;
+      return { ...prev, activeTabId: prev.tabs[nextIdx].id };
+    });
+  };
+
+  const handleSwitchTabIndex = (indexOneBased: number) => {
+    setTabsState((prev) => {
+      if (prev.tabs.length === 0) return prev;
+      const targetIdx =
+        indexOneBased === 9
+          ? prev.tabs.length - 1
+          : Math.min(Math.max(0, indexOneBased - 1), prev.tabs.length - 1);
+      return { ...prev, activeTabId: prev.tabs[targetIdx].id };
+    });
   };
 
   const handleCloseAllTabs = (incognitoOnly: boolean) => {
@@ -495,409 +558,401 @@ export default function App() {
     notify('Desktop AI Automation Stopped (<100ms)');
   };
 
+  const isLiveAiBusy = Boolean(
+    desktopMcp.connected || desktopMcp.isSimulating || aiState.bridgeReachable
+  );
+  const shouldKeepScreenAwake =
+    Boolean(prefs.keepScreenAwakeManual) ||
+    (Boolean(prefs.keepScreenAwakeDuringAi ?? true) && isLiveAiBusy);
+
+  // Real Browser Screen Wake Lock API (Anti-15s-Sleep)
+  useEffect(() => {
+    let released = false;
+    let sentinel: { release: () => Promise<void> } | null = null;
+
+    const acquire = async () => {
+      if (!shouldKeepScreenAwake || released) {
+        setWakeLockActive(false);
+        return;
+      }
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        if (nav.wakeLock?.request) {
+          sentinel = await nav.wakeLock.request('screen');
+          if (!released) setWakeLockActive(true);
+        } else {
+          // Fallback indicator when running in browsers/iframes without Wake Lock permission
+          if (!released) setWakeLockActive(true);
+        }
+      } catch {
+        if (!released) setWakeLockActive(shouldKeepScreenAwake);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && shouldKeepScreenAwake) {
+        void acquire();
+      }
+    };
+
+    void acquire();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      released = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (sentinel) {
+        sentinel.release().catch(() => {});
+      }
+      setWakeLockActive(false);
+    };
+  }, [shouldKeepScreenAwake]);
+
   return (
-    <div className="min-h-screen bg-[#F8FAFC] dark:bg-black text-slate-900 dark:text-slate-100 flex flex-col">
-      {/* Strict 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#0B0F17]/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 lg:px-6 h-14 flex items-center justify-between gap-8">
-          {/* Zone 1: Brand Wordmark */}
+    <div className="h-screen w-screen overflow-hidden bg-[#F8FAFC] dark:bg-black text-slate-900 dark:text-slate-100 flex flex-col">
+      {/* Slim Top Mobile (Android) <-> PC Desktop Switcher Bar (100% Full-Screen Browser Below) */}
+      <header
+        data-testid="navai-top-switcher"
+        className="h-10 shrink-0 z-30 bg-white/95 dark:bg-[#0B0F17]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-2.5 sm:px-4 flex items-center justify-between gap-2"
+      >
+        {/* Left: Compact Brand */}
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <NavAiLogo size={20} />
+          <span className="text-xs sm:text-sm font-bold tracking-tight text-slate-900 dark:text-white truncate">
+            {BRAND_CONFIG.appName}
+          </span>
+          <span className="hidden sm:inline text-[10px] font-mono font-semibold text-[#0284C7] dark:text-[#00D4FF]">
+            v{BRAND_CONFIG.versionName}
+          </span>
+        </div>
+
+        {/* Center: Mobile (Android) <-> PC Desktop Switcher */}
+        <div
+          role="tablist"
+          aria-label="Browser platform switcher"
+          className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/80 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shrink-0"
+        >
           <button
             type="button"
-            onClick={() => {
-              setMobileView('browser');
-              setCompanionSection('overview');
-            }}
-            className="flex items-center gap-2.5 text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+            role="tab"
+            aria-selected={canvasMode === 'mobile'}
+            data-testid="canvas-mode-mobile"
+            onClick={() => setCanvasMode('mobile')}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors ${
+              canvasMode === 'mobile'
+                ? 'bg-white dark:bg-slate-800 text-[#0284C7] dark:text-[#00D4FF] shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
           >
-            <NavAiLogo size={26} />
-            <span>{BRAND_CONFIG.appName}</span>
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>Mobile</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={canvasMode === 'desktop'}
+            data-testid="canvas-mode-desktop"
+            onClick={() => setCanvasMode('desktop')}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors ${
+              canvasMode === 'desktop'
+                ? 'bg-white dark:bg-slate-800 text-[#0284C7] dark:text-[#00D4FF] shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Monitor className="w-3.5 h-3.5" />
+            <span>PC Desktop</span>
+          </button>
+        </div>
+
+        {/* Right: Keep-Awake Toggle, 1-Click Master Prompt Copy, Incognito */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            data-testid="top-awake-toggle"
+            onClick={() => {
+              const next = !(prefs.keepScreenAwakeManual ?? false);
+              setPrefs((prev) => ({ ...prev, keepScreenAwakeManual: next }));
+              notify(next ? 'Screen Keep-Awake ON (Anti-15s-Sleep)' : 'Manual Screen Keep-Awake OFF');
+            }}
+            title={
+              shouldKeepScreenAwake
+                ? 'Keep Screen Awake Active (click to toggle manual mode)'
+                : 'Enable Manual Keep Screen Awake (Anti-15s-Sleep)'
+            }
+            className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border transition-colors whitespace-nowrap ${
+              shouldKeepScreenAwake || wakeLockActive
+                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Sun className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">{shouldKeepScreenAwake ? 'Awake ON' : 'Awake'}</span>
           </button>
 
-          {/* Zone 2: Concise Single-Line Nav Links */}
-          <nav aria-label="Workspace navigation" className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
-            <button
-              type="button"
-              onClick={() => setCompanionSection('overview')}
-              className={`whitespace-nowrap shrink-0 hover:text-slate-900 dark:hover:text-white transition-colors ${
-                companionSection === 'overview' ? 'text-slate-900 dark:text-white underline underline-offset-4' : ''
-              }`}
-            >
-              v1.3.0 Audit Checklist
-            </button>
-            <button
-              type="button"
-              onClick={() => setCompanionSection('code')}
-              className={`whitespace-nowrap shrink-0 hover:text-slate-900 dark:hover:text-white transition-colors ${
-                companionSection === 'code' ? 'text-slate-900 dark:text-white underline underline-offset-4' : ''
-              }`}
-            >
-              Android &amp; PC Source
-            </button>
-            <button
-              type="button"
-              onClick={() => setCompanionSection('guide')}
-              className={`whitespace-nowrap shrink-0 hover:text-slate-900 dark:hover:text-white transition-colors ${
-                companionSection === 'guide' ? 'text-slate-900 dark:text-white underline underline-offset-4' : ''
-              }`}
-            >
-              Hindi Build Guide
-            </button>
-          </nav>
+          <button
+            type="button"
+            data-testid="top-copy-master-prompt-btn"
+            onClick={async () => {
+              const ok = await copyMasterPromptToClipboard();
+              notify(ok ? '371-Task Master Prompt copied!' : 'Open AI Automation to download .md');
+            }}
+            title="1-Click Copy NavAI Master Prompt & 371-Task Checklist"
+            className="hidden sm:inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-900/30 text-[#0284C7] dark:text-[#00D4FF] text-[11px] font-semibold hover:bg-sky-100 dark:hover:bg-sky-900/50 whitespace-nowrap"
+          >
+            <ClipboardCopy className="w-3 h-3" />
+            <span className="hidden lg:inline">Master Prompt</span>
+          </button>
 
-          {/* Zone 3: Single Primary Action */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="hidden sm:block">
             <PWAInstallButton compact />
-            <button
-              type="button"
-              onClick={() => handleNewTab(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B132B] text-white dark:bg-[#00D4FF] dark:text-[#0B132B] text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
-            >
-              <EyeOff className="w-3.5 h-3.5" />
-              New Incognito
-            </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => handleNewTab(true)}
+            title="New Incognito / Private Tab"
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[#0B132B] text-white dark:bg-[#00D4FF] dark:text-[#0B132B] text-[11px] font-semibold hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+          >
+            <EyeOff className="w-3 h-3" />
+            <span className="hidden sm:inline">Private</span>
+          </button>
         </div>
       </header>
 
-      {/* Workspace Mode Toolbar (Placed cleanly below Top Bar per 3-Zone Header Contract) */}
-      <div className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white/60 dark:bg-[#0B0F17]/60">
-        <div className="max-w-7xl mx-auto px-4 lg:px-6 py-2.5 flex items-center justify-between gap-3 flex-wrap">
-          <div
-            role="tablist"
-            aria-label="Browser platform preview"
-            className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-200/75 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={canvasMode === 'mobile'}
-              data-testid="canvas-mode-mobile"
-              onClick={() => setCanvasMode('mobile')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
-                canvasMode === 'mobile'
-                  ? 'bg-white dark:bg-slate-800 text-[#0284C7] dark:text-[#00D4FF] shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              Mobile (Android)
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={canvasMode === 'desktop'}
-              data-testid="canvas-mode-desktop"
-              onClick={() => setCanvasMode('desktop')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
-                canvasMode === 'desktop'
-                  ? 'bg-white dark:bg-slate-800 text-[#0284C7] dark:text-[#00D4FF] shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Monitor className="w-3.5 h-3.5" />
-              PC Desktop Browser
-            </button>
+      {/* 100% Full-Screen Browser Canvas (Zero Companion / Guide Sidebar Clutter) */}
+      <main className="flex-1 min-h-0 w-full overflow-hidden relative">
+        {toastMessage && (
+          <div className="fixed bottom-14 right-4 z-50 pointer-events-none px-3.5 py-2 rounded-xl bg-[#0B132B] text-white text-xs font-semibold shadow-xl border border-slate-700">
+            {toastMessage}
           </div>
+        )}
 
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            v{BRAND_CONFIG.versionName} · Zero-PII Cloudflare AI Bridge · Windows &amp; Linux PC Ready
-          </p>
-        </div>
-      </div>
-
-      {/* Mobile Compact Switcher (Browser vs Docs in Mobile Canvas mode) */}
-      {canvasMode === 'mobile' && (
-        <div className="lg:hidden px-4 pt-3">
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-900">
-            <button
-              type="button"
-              onClick={() => setMobileView('browser')}
-              className={`py-2 text-xs font-semibold rounded-lg ${
-                mobileView === 'browser'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              Interactive Browser
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileView('companion')}
-              className={`py-2 text-xs font-semibold rounded-lg ${
-                mobileView === 'companion'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              Source &amp; Guide
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Main Responsive Workspace */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 lg:px-6 py-4 lg:py-8 space-y-8">
         {canvasMode === 'desktop' ? (
-          <>
-            <section aria-label="Interactive NavAI PC Desktop Browser" className="w-full space-y-3">
-              {toastMessage && (
-                <div className="fixed bottom-5 right-5 z-50 pointer-events-none px-4 py-2.5 rounded-xl bg-[#0B132B] text-white text-xs font-semibold shadow-xl border border-slate-700">
-                  {toastMessage}
-                </div>
-              )}
-              <DesktopBrowser
+          <section
+            aria-label="Interactive NavAI PC Desktop Browser"
+            className="w-full h-full overflow-hidden"
+          >
+            <DesktopBrowser
+              tabsState={tabsState}
+              activeTab={activeTab}
+              prefs={prefs}
+              searchEngine={prefs.searchEngine}
+              speedDial={speedDial}
+              bookmarks={bookmarks}
+              history={history}
+              downloads={downloads}
+              savedPages={savedPages}
+              blockedAdsTotal={blockedAdsTotal}
+              aiState={aiState}
+              mcp={desktopMcp}
+              rtpsForm={desktopRtpsForm}
+              customBlockedDomains={customBlockedDomains}
+              onNavigate={handleNavigate}
+              onOpenUrlInNewTab={handleOpenUrlInNewTab}
+              onGoHome={() => handleNavigate(BRAND_CONFIG.homeUri)}
+              onBack={() => setTabsState((prev) => stepTabHistory(prev, activeTab.id, -1))}
+              onForward={() => setTabsState((prev) => stepTabHistory(prev, activeTab.id, 1))}
+              onReload={() => notify('Desktop page reloaded')}
+              onNewTab={handleNewTab}
+              onSelectTab={(tabId) => setTabsState((prev) => ({ ...prev, activeTabId: tabId }))}
+              onCloseTab={handleCloseTab}
+              onReopenClosedTab={handleReopenClosedTab}
+              onSwitchTabDelta={handleSwitchTabDelta}
+              onSwitchTabIndex={handleSwitchTabIndex}
+              onChangeSearchEngine={(engine) =>
+                setPrefs((prev) => ({ ...prev, searchEngine: engine }))
+              }
+              onToggleBookmark={handleToggleBookmark}
+              onAddSpeedDial={(title, url) => {
+                const normalized = normalizeInputToUrl(url, prefs.searchEngine);
+                setSpeedDial((prev) => [
+                  ...prev,
+                  {
+                    id: `sd-${Date.now()}`,
+                    title: title.trim() || normalized,
+                    url: normalized,
+                    shortCode: (title.trim() || 'NA').slice(0, 2).toUpperCase(),
+                    accentBg: '#0E7490',
+                  },
+                ]);
+                notify(`Added "${title.trim() || normalized}" to Speed Dial`);
+              }}
+              onUpdateSpeedDial={(updated) => {
+                setSpeedDial((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+                notify(`Updated "${updated.title}"`);
+              }}
+              onDeleteSpeedDial={(id) => {
+                setSpeedDial((prev) => prev.filter((s) => s.id !== id));
+                notify('Shortcut removed');
+              }}
+              onDeleteBookmark={(id) =>
+                setBookmarks((prev) => prev.filter((b) => b.id !== id))
+              }
+              onDeleteHistoryItem={(id) =>
+                setHistory((prev) => prev.filter((h) => h.id !== id))
+              }
+              onClearAllBrowsingData={handleClearAllBrowsingData}
+              onClearSpecificData={handleClearSpecificBrowsingData}
+              onTriggerDownload={(fileName, url) =>
+                handleTriggerDownload(fileName, url, '48 KB')
+              }
+              onDeleteDownload={(id) =>
+                setDownloads((prev) => prev.filter((d) => d.id !== id))
+              }
+              onSaveOfflineMhtml={() =>
+                handleSaveOfflineMhtml(
+                  activeTab.title,
+                  activeTab.url,
+                  resolvePortalContent(activeTab.url).subheading
+                )
+              }
+              onDeleteSavedPage={(id) =>
+                setSavedPages((prev) => prev.filter((p) => p.id !== id))
+              }
+              onUpdatePrefs={(patch) => setPrefs((prev) => ({ ...prev, ...patch }))}
+              onUpdateAiState={setAiState}
+              onUpdateRtpsForm={(patch) =>
+                setDesktopRtpsForm((prev) => ({ ...prev, ...patch }))
+              }
+              onRunLivePointerDemo={() =>
+                runDesktopActionSequence([
+                  { type: 'fill', id: 'applicantName', label: 'Applicant Name', value: 'Aarav Kumar' },
+                  { type: 'fill', id: 'fatherName', label: 'Father Name', value: 'Rajesh Prasad' },
+                  { type: 'fill', id: 'dob', label: 'Date of Birth', value: '2001-05-14' },
+                  { type: 'select', id: 'state', option: 'Bihar' },
+                  { type: 'select', id: 'district', option: 'Patna' },
+                  { type: 'select', id: 'block', option: 'Phulwari Sharif' },
+                  { type: 'fill', id: 'photoUpload', fieldType: 'file', value: '/sdcard/photo.jpg' },
+                ])
+              }
+              onEmergencyStop={handleDesktopEmergencyStop}
+              onCopyFormPrompt={() => {
+                const snapshotJson = JSON.stringify(
+                  [
+                    { id: 'applicantName', label: 'Applicant Name', type: 'text' },
+                    { id: 'fatherName', label: 'Father Name', type: 'text' },
+                    { id: 'dob', label: 'Date of Birth', type: 'date' },
+                    { id: 'state', label: 'State', type: 'select', options: ['Bihar', 'Uttar Pradesh'] },
+                    { id: 'photoUpload', label: 'Passport Photo', type: 'file', manualOnly: true },
+                  ],
+                  null,
+                  2
+                );
+                navigator.clipboard?.writeText(
+                  buildZeroMcpCopyPrompt(activeTab.title, activeTab.url, snapshotJson)
+                );
+                notify('Zero-MCP Form Prompt copied!');
+              }}
+              onExecuteZeroMcpJson={(rawJson) => {
+                const parsed = parseZeroMcpAiJson(rawJson);
+                if (!parsed.ok) {
+                  notify(`Invalid AI JSON: ${parsed.error}`);
+                  return;
+                }
+                runDesktopActionSequence(
+                  parsed.actions.map((a) => {
+                    if (a.type === 'fill') return { type: 'fill', id: a.id, value: a.value, label: a.label };
+                    if (a.type === 'select') return { type: 'select', id: a.id, option: a.option };
+                    if (a.type === 'click') return { type: 'click', id: a.id, label: a.label };
+                    return {
+                      type: 'pause',
+                      id: a.fieldId || 'human_review',
+                      reason: a.reason,
+                      message: a.message,
+                    };
+                  })
+                );
+              }}
+              onAddBlockedDomain={(d) =>
+                setCustomBlockedDomains((prev) => (prev.includes(d) ? prev : [...prev, d]))
+              }
+              onRemoveBlockedDomain={(d) =>
+                setCustomBlockedDomains((prev) => prev.filter((item) => item !== d))
+              }
+              onNotify={notify}
+            />
+          </section>
+        ) : (
+          <section
+            aria-label="Interactive NavAI Mobile Browser"
+            className="w-full h-full flex items-stretch justify-center bg-slate-100 dark:bg-[#050810] sm:py-2 sm:px-3 overflow-hidden"
+          >
+            <div className="w-full sm:max-w-[430px] h-full">
+              <InteractiveBrowser
                 tabsState={tabsState}
                 activeTab={activeTab}
                 prefs={prefs}
-                searchEngine={prefs.searchEngine}
                 speedDial={speedDial}
                 bookmarks={bookmarks}
                 history={history}
                 downloads={downloads}
                 savedPages={savedPages}
-                blockedAdsTotal={blockedAdsTotal}
+                toastMessage={toastMessage}
                 aiState={aiState}
-                mcp={desktopMcp}
-                rtpsForm={desktopRtpsForm}
-                customBlockedDomains={customBlockedDomains}
+                onUpdateAiState={setAiState}
                 onNavigate={handleNavigate}
                 onOpenUrlInNewTab={handleOpenUrlInNewTab}
                 onGoHome={() => handleNavigate(BRAND_CONFIG.homeUri)}
                 onBack={() => setTabsState((prev) => stepTabHistory(prev, activeTab.id, -1))}
                 onForward={() => setTabsState((prev) => stepTabHistory(prev, activeTab.id, 1))}
-                onReload={() => notify('Desktop page reloaded')}
+                onReload={() => notify('Page reloaded')}
                 onNewTab={handleNewTab}
                 onSelectTab={(tabId) => setTabsState((prev) => ({ ...prev, activeTabId: tabId }))}
                 onCloseTab={handleCloseTab}
-                onChangeSearchEngine={(engine) =>
-                  setPrefs((prev) => ({ ...prev, searchEngine: engine }))
-                }
+                onCloseAllTabs={handleCloseAllTabs}
+                onToggleDesktopMode={handleToggleDesktop}
                 onToggleBookmark={handleToggleBookmark}
-                onAddSpeedDial={(title, url) => {
-                  const normalized = normalizeInputToUrl(url, prefs.searchEngine);
-                  setSpeedDial((prev) => [
-                    ...prev,
-                    {
-                      id: `sd-${Date.now()}`,
-                      title: title.trim() || normalized,
-                      url: normalized,
-                      shortCode: (title.trim() || 'NA').slice(0, 2).toUpperCase(),
-                      accentBg: '#0E7490',
-                    },
-                  ]);
-                  notify(`Added "${title.trim() || normalized}" to Speed Dial`);
-                }}
-                onUpdateSpeedDial={(updated) => {
-                  setSpeedDial((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
-                  notify(`Updated "${updated.title}"`);
-                }}
-                onDeleteSpeedDial={(id) => {
-                  setSpeedDial((prev) => prev.filter((s) => s.id !== id));
-                  notify('Shortcut removed');
-                }}
                 onDeleteBookmark={(id) =>
                   setBookmarks((prev) => prev.filter((b) => b.id !== id))
+                }
+                onUpdateBookmark={(id, title, url) =>
+                  setBookmarks((prev) =>
+                    prev.map((b) => (b.id === id ? { ...b, title, url } : b))
+                  )
                 }
                 onDeleteHistoryItem={(id) =>
                   setHistory((prev) => prev.filter((h) => h.id !== id))
                 }
                 onClearAllBrowsingData={handleClearAllBrowsingData}
                 onClearSpecificData={handleClearSpecificBrowsingData}
-                onTriggerDownload={(fileName, url) =>
-                  handleTriggerDownload(fileName, url, '48 KB')
+                onAddSpeedDial={(title, url) =>
+                  setSpeedDial((prev) => [
+                    ...prev,
+                    {
+                      id: `sd-${Date.now()}`,
+                      title,
+                      url,
+                      shortCode: title.slice(0, 2).toUpperCase(),
+                      accentBg: '#0E7490',
+                    },
+                  ])
                 }
+                onUpdateSpeedDial={(updated) =>
+                  setSpeedDial((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
+                }
+                onDeleteSpeedDial={(id) =>
+                  setSpeedDial((prev) => prev.filter((s) => s.id !== id))
+                }
+                onTriggerDownload={handleTriggerDownload}
                 onDeleteDownload={(id) =>
                   setDownloads((prev) => prev.filter((d) => d.id !== id))
                 }
-                onSaveOfflineMhtml={() =>
-                  handleSaveOfflineMhtml(
-                    activeTab.title,
-                    activeTab.url,
-                    resolvePortalContent(activeTab.url).subheading
-                  )
-                }
+                onSaveOfflineMhtml={handleSaveOfflineMhtml}
                 onDeleteSavedPage={(id) =>
                   setSavedPages((prev) => prev.filter((p) => p.id !== id))
                 }
+                onExportPdf={(title) => {
+                  notify(`Opening Print / A4 PDF export for ${title}`);
+                  window.print?.();
+                }}
                 onUpdatePrefs={(patch) => setPrefs((prev) => ({ ...prev, ...patch }))}
-                onUpdateAiState={setAiState}
-                onUpdateRtpsForm={(patch) =>
-                  setDesktopRtpsForm((prev) => ({ ...prev, ...patch }))
-                }
-                onRunLivePointerDemo={() =>
-                  runDesktopActionSequence([
-                    { type: 'fill', id: 'applicantName', label: 'Applicant Name', value: 'Aarav Kumar' },
-                    { type: 'fill', id: 'fatherName', label: 'Father Name', value: 'Rajesh Prasad' },
-                    { type: 'fill', id: 'dob', label: 'Date of Birth', value: '2001-05-14' },
-                    { type: 'select', id: 'state', option: 'Bihar' },
-                    { type: 'select', id: 'district', option: 'Patna' },
-                    { type: 'select', id: 'block', option: 'Phulwari Sharif' },
-                    { type: 'fill', id: 'photoUpload', fieldType: 'file', value: '/sdcard/photo.jpg' },
-                  ])
-                }
-                onEmergencyStop={handleDesktopEmergencyStop}
-                onCopyFormPrompt={() => {
-                  const snapshotJson = JSON.stringify(
-                    [
-                      { id: 'applicantName', label: 'Applicant Name', type: 'text' },
-                      { id: 'fatherName', label: 'Father Name', type: 'text' },
-                      { id: 'dob', label: 'Date of Birth', type: 'date' },
-                      { id: 'state', label: 'State', type: 'select', options: ['Bihar', 'Uttar Pradesh'] },
-                      { id: 'photoUpload', label: 'Passport Photo', type: 'file', manualOnly: true },
-                    ],
-                    null,
-                    2
-                  );
-                  navigator.clipboard?.writeText(
-                    buildZeroMcpCopyPrompt(activeTab.title, activeTab.url, snapshotJson)
-                  );
-                  notify('Zero-MCP Form Prompt copied!');
-                }}
-                onExecuteZeroMcpJson={(rawJson) => {
-                  const parsed = parseZeroMcpAiJson(rawJson);
-                  if (!parsed.ok) {
-                    notify(`Invalid AI JSON: ${parsed.error}`);
-                    return;
-                  }
-                  runDesktopActionSequence(
-                    parsed.actions.map((a) => {
-                      if (a.type === 'fill') return { type: 'fill', id: a.id, value: a.value, label: a.label };
-                      if (a.type === 'select') return { type: 'select', id: a.id, option: a.option };
-                      if (a.type === 'click') return { type: 'click', id: a.id, label: a.label };
-                      return {
-                        type: 'pause',
-                        id: a.fieldId || 'human_review',
-                        reason: a.reason,
-                        message: a.message,
-                      };
-                    })
-                  );
-                }}
-                onAddBlockedDomain={(d) =>
-                  setCustomBlockedDomains((prev) => (prev.includes(d) ? prev : [...prev, d]))
-                }
-                onRemoveBlockedDomain={(d) =>
-                  setCustomBlockedDomains((prev) => prev.filter((item) => item !== d))
-                }
+                onRecordBlockedAds={(count) => setBlockedAdsTotal((prev) => prev + count)}
                 onNotify={notify}
               />
-            </section>
-
-            <section
-              aria-label="Architecture Checklist and Build Guide"
-              className="pt-8 border-t border-slate-200 dark:border-slate-800"
-            >
-              <AndroidCompanionPanel
-                activeSection={companionSection}
-                onSectionChange={setCompanionSection}
-                activeTab={activeTab}
-                historyCount={history.length}
-                bookmarkCount={bookmarks.length}
-                blockedAdsTotal={blockedAdsTotal}
-              />
-            </section>
-          </>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            {/* Dominant Anchor: Live Interactive NavAI Mobile Browser */}
-            <section
-              aria-label="Interactive NavAI Mobile Browser"
-              className={`lg:col-span-5 flex justify-center ${
-                mobileView === 'companion' ? 'hidden lg:flex' : 'flex'
-              }`}
-            >
-              <div className="w-full max-w-[420px]">
-                <InteractiveBrowser
-                  tabsState={tabsState}
-                  activeTab={activeTab}
-                  prefs={prefs}
-                  speedDial={speedDial}
-                  bookmarks={bookmarks}
-                  history={history}
-                  downloads={downloads}
-                  savedPages={savedPages}
-                  toastMessage={toastMessage}
-                  aiState={aiState}
-                  onUpdateAiState={setAiState}
-                  onNavigate={handleNavigate}
-                  onOpenUrlInNewTab={handleOpenUrlInNewTab}
-                  onGoHome={() => handleNavigate(BRAND_CONFIG.homeUri)}
-                  onBack={() => setTabsState((prev) => stepTabHistory(prev, activeTab.id, -1))}
-                  onForward={() => setTabsState((prev) => stepTabHistory(prev, activeTab.id, 1))}
-                  onReload={() => notify('Page reloaded')}
-                  onNewTab={handleNewTab}
-                  onSelectTab={(tabId) => setTabsState((prev) => ({ ...prev, activeTabId: tabId }))}
-                  onCloseTab={handleCloseTab}
-                  onCloseAllTabs={handleCloseAllTabs}
-                  onToggleDesktopMode={handleToggleDesktop}
-                  onToggleBookmark={handleToggleBookmark}
-                  onDeleteBookmark={(id) =>
-                    setBookmarks((prev) => prev.filter((b) => b.id !== id))
-                  }
-                  onUpdateBookmark={(id, title, url) =>
-                    setBookmarks((prev) =>
-                      prev.map((b) => (b.id === id ? { ...b, title, url } : b))
-                    )
-                  }
-                  onDeleteHistoryItem={(id) =>
-                    setHistory((prev) => prev.filter((h) => h.id !== id))
-                  }
-                  onClearAllBrowsingData={handleClearAllBrowsingData}
-                  onClearSpecificData={handleClearSpecificBrowsingData}
-                  onAddSpeedDial={(title, url) =>
-                    setSpeedDial((prev) => [
-                      ...prev,
-                      {
-                        id: `sd-${Date.now()}`,
-                        title,
-                        url,
-                        shortCode: title.slice(0, 2).toUpperCase(),
-                        accentBg: '#0E7490',
-                      },
-                    ])
-                  }
-                  onUpdateSpeedDial={(updated) =>
-                    setSpeedDial((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
-                  }
-                  onDeleteSpeedDial={(id) =>
-                    setSpeedDial((prev) => prev.filter((s) => s.id !== id))
-                  }
-                  onTriggerDownload={handleTriggerDownload}
-                  onDeleteDownload={(id) =>
-                    setDownloads((prev) => prev.filter((d) => d.id !== id))
-                  }
-                  onSaveOfflineMhtml={handleSaveOfflineMhtml}
-                  onDeleteSavedPage={(id) =>
-                    setSavedPages((prev) => prev.filter((p) => p.id !== id))
-                  }
-                  onExportPdf={(title) => {
-                    notify(`Opening Print / A4 PDF export for ${title}`);
-                    window.print?.();
-                  }}
-                  onUpdatePrefs={(patch) => setPrefs((prev) => ({ ...prev, ...patch }))}
-                  onRecordBlockedAds={(count) => setBlockedAdsTotal((prev) => prev + count)}
-                  onNotify={notify}
-                />
-              </div>
-            </section>
-
-            {/* Companion Panel: Android Architecture, Real Files & Hindi APK Guide */}
-            <section
-              aria-label="Android Architecture and Build Guide"
-              className={`lg:col-span-7 ${
-                mobileView === 'browser' ? 'hidden lg:block' : 'block'
-              }`}
-            >
-              <AndroidCompanionPanel
-                activeSection={companionSection}
-                onSectionChange={setCompanionSection}
-                activeTab={activeTab}
-                historyCount={history.length}
-                bookmarkCount={bookmarks.length}
-                blockedAdsTotal={blockedAdsTotal}
-              />
-            </section>
-          </div>
+            </div>
+          </section>
         )}
       </main>
       <OfflineIndicator />

@@ -104,9 +104,9 @@ class McpRelayClient(
                 val json = JSONObject(raw)
                 BridgePingResult(
                     ok = json.optBoolean("ok", true),
-                    version = json.optString("version", "1.3.0"),
+                    version = json.optString("version", "1.4.0"),
                     online = json.optBoolean("online", false),
-                    message = "Cloudflare Bridge v${json.optString("version", "1.3.0")} reachable"
+                    message = "Cloudflare Bridge v${json.optString("version", "1.4.0")} reachable (32 MCP tools)"
                 )
             }
         }
@@ -388,6 +388,16 @@ class McpRelayClient(
             override fun onFailure(socket: WebSocket, t: Throwable, response: Response?) {
                 heartbeatJob?.cancel()
                 if (!userStopped.get()) {
+                    val code = response?.code ?: 0
+                    if (code == 401 || code == 403) {
+                        userStopped.set(true)
+                        disconnectInternal(sendRevoke = false)
+                        onConnectionStateChanged(
+                            false,
+                            "Authorization revoked (HTTP $code). Generate a fresh connector to reconnect."
+                        )
+                        return
+                    }
                     if (t is java.net.UnknownHostException) {
                         userStopped.set(true)
                         disconnectInternal(sendRevoke = false)

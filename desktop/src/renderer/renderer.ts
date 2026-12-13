@@ -72,6 +72,8 @@ interface CustomApiInfo {
 }
 
 interface DesktopState {
+  version?: string;
+  deviceId?: string;
   tabs: TabInfo[];
   activeTabId: string;
   searchEngineId: string;
@@ -79,6 +81,9 @@ interface DesktopState {
   alwaysUseHttps?: boolean;
   stopAppRedirects?: boolean;
   saveHistoryEnabled?: boolean;
+  keepScreenAwakeDuringAi?: boolean;
+  keepScreenAwakeManual?: boolean;
+  isKeepAwakeActive?: boolean;
   blockedAdsCount: number;
   bridgeUrl: string;
   bridgeStatus: string;
@@ -90,6 +95,7 @@ interface DesktopState {
   connectors: ConnectorInfo[];
   customApis: CustomApiInfo[];
   bookmarks: BookmarkInfo[];
+  bookmarksBarVisible?: boolean;
   history: HistoryInfo[];
   downloads: DownloadInfo[];
   speedDial: SpeedDialInfo[];
@@ -107,6 +113,7 @@ interface NavAiBridgeApi {
   goHome: () => Promise<void>;
   setSearchEngine: (engineId: string) => Promise<void>;
   setOverlayMode: (isOverlayOpen: boolean) => Promise<void>;
+  setZoomDelta: (delta: number) => Promise<{ ok: boolean; zoomPercent?: number }>;
   toggleBookmark: () => Promise<{ bookmarked: boolean }>;
   deleteBookmark: (id: string) => Promise<void>;
   addSpeedDial: (payload: { title: string; url: string }) => Promise<{ ok: boolean; error?: string }>;
@@ -118,6 +125,10 @@ interface NavAiBridgeApi {
   exportBookmarks: () => Promise<{ ok: boolean; count: number; json: string }>;
   openDownload: (savePath: string) => Promise<boolean>;
   toggleAdBlock: () => Promise<boolean>;
+  toggleBookmarksBar: () => Promise<{ visible: boolean }>;
+  reopenClosedTab: () => Promise<{ ok: boolean }>;
+  switchTabDelta: (delta: number) => Promise<void>;
+  switchTabIndex: (indexOneBased: number) => Promise<void>;
   findInPage: (payload: { visible: boolean; query?: string; forward?: boolean }) => Promise<void>;
   testAndConnectBridge: (customUrl?: string) => Promise<{ ok: boolean; message: string }>;
   generateConnector: (label: string, modelHint: string) => Promise<{ ok: boolean; error?: string }>;
@@ -130,10 +141,14 @@ interface NavAiBridgeApi {
   testCustomApi: (apiId: string) => Promise<{ ok: boolean; message: string }>;
   deleteCustomApi: (apiId: string) => Promise<void>;
   copyZeroMcpPrompt: () => Promise<{ ok: boolean; message?: string; error?: string }>;
+  copyMasterPrompt: () => Promise<{ ok: boolean; message?: string; error?: string }>;
+  downloadMasterPrompt: () => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   runZeroMcpJson: (rawJson: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
   emergencyStop: () => Promise<void>;
   resumeHumanStep: () => Promise<void>;
+  exitApp: () => Promise<void>;
   onStateUpdate: (cb: (state: DesktopState) => void) => () => void;
+  onShortcut?: (cb: (action: string) => void) => () => void;
 }
 
 const desktopApi = (window as unknown as { navaiDesktop: NavAiBridgeApi }).navaiDesktop;
@@ -203,19 +218,32 @@ const BUILTIN_DESKTOP_SVGS: Record<string, string> = {
   'github.com': '<svg width="18" height="18" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#0F172A"/><path fill="#FFFFFF" d="M12 6.5a5.5 5.5 0 0 0-1.74 10.72c.28.05.38-.12.38-.27v-1.05c-1.54.34-1.86-.65-1.86-.65-.25-.64-.62-.81-.62-.81-.5-.34.04-.34.04-.34.56.04.85.57.85.57.5.85 1.3.6 1.62.46.05-.36.2-.6.35-.74-1.23-.14-2.52-.61-2.52-2.73 0-.6.22-1.1.57-1.48-.06-.14-.25-.71.05-1.48 0 0 .47-.15 1.53.57a5.3 5.3 0 0 1 2.78 0c1.06-.72 1.53-.57 1.53-.57.3.77.11 1.34.05 1.48.36.38.57.88.57 1.48 0 2.13-1.3 2.59-2.53 2.73.2.17.38.5.38 1.02v1.51c0 .15.1.32.38.27A5.5 5.5 0 0 0 12 6.5z"/></svg>'
 };
 
+const SETTINGS_SECTION_TITLES: Record<string, string> = {
+  general: 'General & Startup',
+  search: 'Search Engine',
+  privacy: 'Privacy & Ad-Block',
+  ai: 'AI Automation & Keep Screen Awake',
+  clear: 'Clear Browsing Data',
+  about: 'About NavAI Browser'
+};
+
 let latestState: DesktopState | null = null;
 let selectedPreset = 'Sarvam AI';
 let quickAiOpen = false;
 let automationOpen = false;
-let settingsModalOpen = false;
+let settingsOpen = false;
+let settingsSection = 'general';
 let customApiModalOpen = false;
 let speedDialModalOpen = false;
 let editingSpeedDialId: string | null = null;
 let libraryOpen = false;
 let libraryTab: 'bookmarks' | 'history' | 'downloads' = 'bookmarks';
 let engineDropdownOpen = false;
+let chromeMenuOpen = false;
 let expandedConnectorId = '';
 let revealedConnectorIds = new Set<string>();
+let flameRafId: number | null = null;
+let flamePhase = 0;
 
 function byId<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
@@ -226,6 +254,67 @@ function el(tag: string, className?: string, text?: string): HTMLElement {
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function sanitizeFlameLabel(raw?: string): string {
+  const clean = (raw || '').replace(/\bthinking\.{0,3}\b/gi, '').trim();
+  return clean || 'Ready for next command';
+}
+
+function startFlameLoop(): void {
+  if (flameRafId !== null) return;
+  const canvas = byId<HTMLCanvasElement>('ai-flame-canvas');
+  const draw = () => {
+    const hud = byId('ai-flame-hud');
+    if (!hud || hud.classList.contains('hidden')) {
+      flameRafId = null;
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(240, Math.round(rect.width));
+    const h = Math.max(28, Math.round(rect.height));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = '#0a0f1a';
+      ctx.fillRect(0, 0, w, h);
+      flamePhase += 0.085;
+      const layers: Array<{ amp: number; freq: number; speed: number; color: string; base: number }> = [
+        { amp: h * 0.42, freq: 0.025, speed: 1.0, color: 'rgba(30, 107, 255, 0.72)', base: h * 0.88 },
+        { amp: h * 0.34, freq: 0.036, speed: 1.45, color: 'rgba(77, 163, 255, 0.76)', base: h * 0.94 },
+        { amp: h * 0.22, freq: 0.052, speed: 1.9, color: 'rgba(234, 244, 255, 0.62)', base: h * 0.99 }
+      ];
+      for (const layer of layers) {
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        for (let x = 0; x <= w; x += 6) {
+          const env = Math.sin((x / w) * Math.PI);
+          const wave =
+            Math.sin(x * layer.freq + flamePhase * layer.speed) * 0.55 +
+            Math.cos(x * layer.freq * 1.65 - flamePhase * layer.speed * 1.2) * 0.45;
+          const y = layer.base - Math.abs(wave) * layer.amp * (0.45 + 0.55 * env);
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fillStyle = layer.color;
+        ctx.fill();
+      }
+    }
+    flameRafId = window.requestAnimationFrame(draw);
+  };
+  flameRafId = window.requestAnimationFrame(draw);
+}
+
+function stopFlameLoop(): void {
+  if (flameRafId !== null) {
+    window.cancelAnimationFrame(flameRafId);
+    flameRafId = null;
+  }
 }
 
 function extractDomainHost(rawUrl: string): string {
@@ -294,34 +383,64 @@ function createFaviconBadge(
 
   img.onerror = advance;
   img.onload = () => {
-    if (img.naturalWidth <= 1 || img.naturalHeight <= 1) {
-      advance();
-    }
+    if (img.naturalWidth <= 1 || img.naturalHeight <= 1) advance();
   };
   wrap.appendChild(img);
   return wrap;
 }
 
+function closeAllMenusAndPages(): void {
+  quickAiOpen = false;
+  automationOpen = false;
+  settingsOpen = false;
+  customApiModalOpen = false;
+  speedDialModalOpen = false;
+  libraryOpen = false;
+  engineDropdownOpen = false;
+  chromeMenuOpen = false;
+}
+
 function syncOverlayState(): void {
   const anyOverlay =
-    quickAiOpen || automationOpen || settingsModalOpen || customApiModalOpen || speedDialModalOpen || libraryOpen || engineDropdownOpen;
+    quickAiOpen ||
+    automationOpen ||
+    settingsOpen ||
+    customApiModalOpen ||
+    speedDialModalOpen ||
+    libraryOpen ||
+    engineDropdownOpen ||
+    chromeMenuOpen;
+
   byId('quick-ai-modal').classList.toggle('hidden', !quickAiOpen);
-  byId('automation-overlay').classList.toggle('hidden', !automationOpen);
-  byId('settings-modal').classList.toggle('hidden', !settingsModalOpen);
+  byId('automation-page').classList.toggle('hidden', !automationOpen);
+  byId('settings-page').classList.toggle('hidden', !settingsOpen);
   byId('custom-api-modal').classList.toggle('hidden', !customApiModalOpen);
   byId('speed-dial-modal').classList.toggle('hidden', !speedDialModalOpen);
-  byId('library-modal').classList.toggle('hidden', !libraryOpen);
+  byId('library-page').classList.toggle('hidden', !libraryOpen);
   byId('engine-dropdown').classList.toggle('hidden', !engineDropdownOpen);
+  byId('chrome-menu-dropdown').classList.toggle('hidden', !chromeMenuOpen);
   void desktopApi.setOverlayMode(anyOverlay);
+}
+
+function selectSettingsSection(sec: string): void {
+  settingsSection = sec;
+  byId('settings-section-title').textContent = SETTINGS_SECTION_TITLES[sec] || 'Settings';
+  document.querySelectorAll<HTMLButtonElement>('#settings-page .sidebar-nav-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.getAttribute('data-sec') === sec);
+  });
+  document.querySelectorAll<HTMLElement>('.settings-section').forEach((panel) => {
+    panel.classList.toggle('hidden', panel.getAttribute('data-sec-panel') !== sec);
+  });
 }
 
 function buildConnectorCard(c: ConnectorInfo, isLive: boolean, defaultConnectorId: string): HTMLElement {
   const card = el('div', 'connector-card');
   const top = el('div', 'card-row-top');
   const info = el('div', 'card-info');
-  const title = el('strong', '', c.label);
-  const meta = el('div', 'mono', isLive ? `${c.modelHint} · ${c.totalCalls} calls` : `${c.modelHint} · Awaiting Handshake`);
-  info.append(title, meta);
+  info.append(
+    el('strong', '', c.label),
+    el('div', 'mono', isLive ? `${c.modelHint} · ${c.totalCalls} calls` : `${c.modelHint} · Awaiting Handshake`)
+  );
 
   const actions = el('div', 'row-actions');
   if (isLive) {
@@ -363,7 +482,7 @@ function buildConnectorCard(c: ConnectorInfo, isLive: boolean, defaultConnectorI
     const rotBtn = el('button', 'secondary-btn', 'Rotate Token');
     rotBtn.onclick = async () => {
       const r = await desktopApi.rotateConnector(c.id);
-      byId('connector-feedback').textContent = r.ok ? 'Token rotated! Old tokens revoked (401).' : (r.error || 'Rotate failed');
+      byId('connector-feedback').textContent = r.ok ? 'Token rotated! Old tokens permanently revoked (401).' : (r.error || 'Rotate failed');
     };
     toolbar.append(revBtn, rotBtn);
     credBox.appendChild(toolbar);
@@ -398,6 +517,12 @@ function buildConnectorCard(c: ConnectorInfo, isLive: boolean, defaultConnectorI
 }
 
 function renderLibrary(state: DesktopState): void {
+  const titleMap = { bookmarks: 'Bookmarks', history: 'History', downloads: 'Downloads' };
+  byId('library-section-title').textContent = titleMap[libraryTab];
+  document.querySelectorAll<HTMLButtonElement>('.lib-tab').forEach((b) => {
+    b.classList.toggle('active', b.getAttribute('data-lib') === libraryTab);
+  });
+
   const container = byId('library-content');
   container.textContent = '';
 
@@ -412,7 +537,7 @@ function renderLibrary(state: DesktopState): void {
     exportBtn.onclick = async () => {
       const res = await desktopApi.exportBookmarks();
       if (res.ok) {
-        feedback.textContent = `Copied ${res.count} bookmarks JSON to clipboard`;
+        feedback.textContent = `Exported ${res.count} bookmarks JSON`;
         const blob = new Blob([res.json], { type: 'application/json' });
         const blobUrl = URL.createObjectURL(blob);
         const link = document.createElement('a');
@@ -502,8 +627,7 @@ function renderState(state: DesktopState): void {
     if (tab.url && tab.url !== 'navai://home') {
       item.appendChild(createFaviconBadge(tab.url, tab.title, 16, tab.faviconUrl));
     }
-    const span = el('span', 'tab-title', (tab.isIncognito ? 'Private · ' : '') + (tab.title || tab.url));
-    item.appendChild(span);
+    item.appendChild(el('span', 'tab-title', (tab.isIncognito ? 'Private · ' : '') + (tab.title || tab.url)));
 
     const closeBtn = el('span', 'tab-close', '×');
     closeBtn.onclick = (e) => {
@@ -516,16 +640,51 @@ function renderState(state: DesktopState): void {
   }
 
   const activeTab = state.tabs.find((t) => t.id === state.activeTabId);
-  (byId<HTMLButtonElement>('btn-back')).disabled = !activeTab || (!activeTab.canGoBack && activeTab.url === 'navai://home');
-  (byId<HTMLButtonElement>('btn-forward')).disabled = !activeTab || !activeTab.canGoForward;
+  byId<HTMLButtonElement>('btn-back').disabled = !activeTab || (!activeTab.canGoBack && activeTab.url === 'navai://home');
+  byId<HTMLButtonElement>('btn-forward').disabled = !activeTab || !activeTab.canGoForward;
 
   const isBookmarked = Boolean(activeTab && state.bookmarks.some((b) => b.url === activeTab.url));
   const bmBtn = byId('btn-bookmark');
   bmBtn.textContent = isBookmarked ? '★' : '☆';
   bmBtn.classList.toggle('bookmarked', isBookmarked);
 
-  const adBtn = byId('btn-adblock');
-  adBtn.textContent = state.adBlockEnabled ? `Shield: ${state.blockedAdsCount}` : 'Shield: OFF';
+  const bookmarksBar = byId('bookmarks-bar');
+  const showBmBar = Boolean(state.bookmarksBarVisible);
+  bookmarksBar.classList.toggle('hidden', !showBmBar);
+  if (showBmBar) {
+    bookmarksBar.textContent = '';
+    if (state.bookmarks.length === 0) {
+      bookmarksBar.appendChild(
+        el('span', 'bookmark-bar-empty', 'No bookmarks yet — press Ctrl+D on any page to pin it here')
+      );
+    } else {
+      for (const bm of state.bookmarks) {
+        const chip = document.createElement('button');
+        chip.className = 'bookmark-bar-item';
+        chip.title = `${bm.title} (${bm.url})`;
+        chip.appendChild(createFaviconBadge(bm.url, bm.title, 16, bm.faviconUrl));
+        chip.appendChild(el('span', 'bookmark-bar-title', bm.title || bm.url));
+        chip.onclick = () => {
+          closeAllMenusAndPages();
+          syncOverlayState();
+          void desktopApi.navigate(bm.url);
+        };
+        bookmarksBar.appendChild(chip);
+      }
+    }
+  }
+
+  byId('btn-adblock').textContent = state.adBlockEnabled ? `Shield: ${state.blockedAdsCount}` : 'Shield: OFF';
+
+  const awakeChip = byId('btn-awake-indicator');
+  awakeChip.classList.toggle('hidden', !state.isKeepAwakeActive);
+  awakeChip.textContent = state.keepScreenAwakeManual ? 'Awake: ON' : 'Awake: AI';
+
+  byId('menu-awake-state').textContent = state.keepScreenAwakeManual
+    ? 'ON'
+    : state.keepScreenAwakeDuringAi !== false
+      ? 'Auto'
+      : 'OFF';
 
   const omnibox = byId<HTMLInputElement>('omnibox-input');
   if (document.activeElement !== omnibox && activeTab) {
@@ -540,9 +699,7 @@ function renderState(state: DesktopState): void {
     const wrap = el('div', 'quick-tile-wrap');
     const tile = document.createElement('button');
     tile.className = 'quick-tile';
-    tile.appendChild(
-      createFaviconBadge(item.url, item.title, 34, item.faviconUrl, item.shortCode, item.accentBg)
-    );
+    tile.appendChild(createFaviconBadge(item.url, item.title, 34, item.faviconUrl, item.shortCode, item.accentBg));
     const meta = el('div', 'quick-tile-meta');
     meta.append(
       el('div', 'quick-tile-title', item.title),
@@ -573,6 +730,7 @@ function renderState(state: DesktopState): void {
     wrap.append(tile, editBtn, del);
     sdGrid.appendChild(wrap);
   }
+
   const addTile = document.createElement('button');
   addTile.className = 'quick-tile quick-tile-add';
   addTile.append(el('span', 'quick-add-plus', '+'), el('span', '', 'Add Site'));
@@ -612,9 +770,24 @@ function renderState(state: DesktopState): void {
     state.bridgeStatus === 'CONNECTING' ||
     state.bridgeStatus === 'PAUSED_FOR_HUMAN' ||
     Boolean(state.humanPause);
-  byId('ai-live-banner').classList.toggle('hidden', !showLive);
-  byId('ai-live-text').textContent = state.humanPause?.message || state.liveActionMessage || state.bridgeStatus;
-  byId('btn-resume-human').classList.toggle('hidden', !state.humanPause);
+
+  const statusDot = byId('ai-status-dot');
+  statusDot.classList.toggle('online', state.bridgeStatus === 'CONNECTED');
+  statusDot.classList.toggle('paused', Boolean(state.humanPause) || state.bridgeStatus === 'PAUSED_FOR_HUMAN');
+  byId('ai-btn-label').textContent = showLive ? 'AI Live' : 'AI';
+
+  const flameHud = byId('ai-flame-hud');
+  flameHud.classList.toggle('hidden', !showLive);
+  if (showLive) {
+    byId('ai-flame-text').textContent = sanitizeFlameLabel(
+      state.humanPause?.message || state.liveActionMessage || 'Connected and ready'
+    );
+    byId('ai-flame-dot').classList.toggle('paused', Boolean(state.humanPause));
+    byId('btn-resume-human').classList.toggle('hidden', !state.humanPause);
+    startFlameLoop();
+  } else {
+    stopFlameLoop();
+  }
 
   const bridgeInput = byId<HTMLInputElement>('bridge-url-input');
   if (document.activeElement !== bridgeInput) {
@@ -623,7 +796,8 @@ function renderState(state: DesktopState): void {
   const connectBtn = byId('btn-test-connect');
   connectBtn.classList.toggle('verified', state.bridgeStatus === 'CONNECTED' || Boolean(state.bridgeReachable));
   connectBtn.textContent = state.bridgeReachable ? 'Connected & Live' : 'Connect & Test Bridge';
-  byId('bridge-test-feedback').textContent = state.bridgeTestMessage || 'Offline — Click Connect & Test Bridge when your Cloudflare Bridge is ready.';
+  byId('bridge-test-feedback').textContent =
+    state.bridgeTestMessage || 'Offline — Click Connect & Test Bridge when your Cloudflare Bridge is ready.';
 
   const liveConnectors = state.connectors.filter((c) => Boolean(c.connectedAt) || c.totalCalls > 0);
   const awaitingConnectors = state.connectors.filter((c) => !c.connectedAt && c.totalCalls === 0);
@@ -649,7 +823,6 @@ function renderState(state: DesktopState): void {
     }
   }
 
-  // Populate Quick AI Models radio switcher inside Sparkles popup
   const quickModels = byId('quick-ai-models');
   quickModels.textContent = '';
   for (const c of liveConnectors) {
@@ -694,7 +867,7 @@ function renderState(state: DesktopState): void {
     }
   }
 
-  byId('quick-ai-status-line').textContent = `Bridge: ${state.bridgeStatus} · Live Connected AIs: ${liveConnectors.length}`;
+  byId('quick-ai-status-line').textContent = `Bridge: ${state.bridgeStatus} · Live Connected AIs: ${liveConnectors.length} · Keep Awake: ${state.isKeepAwakeActive ? 'Active' : 'Off'}`;
   byId('btn-quick-stop').classList.toggle('hidden', state.bridgeStatus === 'DISCONNECTED');
 
   byId<HTMLSelectElement>('settings-search-engine').value = state.searchEngineId;
@@ -702,6 +875,10 @@ function renderState(state: DesktopState): void {
   byId<HTMLInputElement>('settings-stop-redirects').checked = state.stopAppRedirects !== false;
   byId<HTMLInputElement>('settings-adblock').checked = state.adBlockEnabled !== false;
   byId<HTMLInputElement>('settings-save-history').checked = state.saveHistoryEnabled !== false;
+  byId<HTMLInputElement>('settings-awake-ai').checked = state.keepScreenAwakeDuringAi !== false;
+  byId<HTMLInputElement>('settings-awake-manual').checked = Boolean(state.keepScreenAwakeManual);
+  byId('about-device-id').textContent = state.deviceId || 'local-pc';
+
   const settingsBridgeInput = byId<HTMLInputElement>('settings-bridge-url');
   if (document.activeElement !== settingsBridgeInput) {
     settingsBridgeInput.value = state.bridgeUrl;
@@ -711,14 +888,32 @@ function renderState(state: DesktopState): void {
 }
 
 function wireEvents(): void {
-  byId('btn-new-tab').onclick = () => void desktopApi.newTab({ isIncognito: false });
-  byId('btn-new-incognito').onclick = () => void desktopApi.newTab({ isIncognito: true });
+  byId('btn-new-tab').onclick = () => {
+    closeAllMenusAndPages();
+    syncOverlayState();
+    void desktopApi.newTab({ isIncognito: false });
+  };
+  byId('btn-new-incognito').onclick = () => {
+    closeAllMenusAndPages();
+    syncOverlayState();
+    void desktopApi.newTab({ isIncognito: true });
+  };
   byId('btn-back').onclick = () => void desktopApi.goBack();
   byId('btn-forward').onclick = () => void desktopApi.goForward();
   byId('btn-reload').onclick = () => void desktopApi.reload();
-  byId('btn-home').onclick = () => void desktopApi.goHome();
+  byId('btn-home').onclick = () => {
+    closeAllMenusAndPages();
+    syncOverlayState();
+    void desktopApi.goHome();
+  };
   byId('btn-bookmark').onclick = () => void desktopApi.toggleBookmark();
   byId('btn-adblock').onclick = () => void desktopApi.toggleAdBlock();
+  byId('btn-awake-indicator').onclick = () => {
+    closeAllMenusAndPages();
+    settingsOpen = true;
+    selectSettingsSection('ai');
+    syncOverlayState();
+  };
 
   // Find-in-Page
   const findBar = byId('find-bar');
@@ -728,18 +923,91 @@ function wireEvents(): void {
     void desktopApi.findInPage({ visible: open, query: open ? findInput.value : '' });
     if (open) findInput.focus();
   };
-  byId('btn-find').onclick = () => toggleFind(findBar.classList.contains('hidden'));
   byId('btn-find-close').onclick = () => toggleFind(false);
   findInput.oninput = () => void desktopApi.findInPage({ visible: true, query: findInput.value, forward: true });
   byId('btn-find-next').onclick = () => void desktopApi.findInPage({ visible: true, query: findInput.value, forward: true });
   byId('btn-find-prev').onclick = () => void desktopApi.findInPage({ visible: true, query: findInput.value, forward: false });
 
-  // Library modal
-  byId('btn-library').onclick = () => {
+  // Chrome Right 3-Dot Dropdown
+  byId('btn-chrome-menu').onclick = (e) => {
+    e.stopPropagation();
+    engineDropdownOpen = false;
+    chromeMenuOpen = !chromeMenuOpen;
+    syncOverlayState();
+  };
+  byId('chrome-menu-dropdown').onclick = (e) => e.stopPropagation();
+
+  byId('menu-new-tab').onclick = () => {
+    closeAllMenusAndPages();
+    syncOverlayState();
+    void desktopApi.newTab({ isIncognito: false });
+  };
+  byId('menu-new-private').onclick = () => {
+    closeAllMenusAndPages();
+    syncOverlayState();
+    void desktopApi.newTab({ isIncognito: true });
+  };
+  byId('menu-reopen-tab').onclick = () => {
+    closeAllMenusAndPages();
+    syncOverlayState();
+    void desktopApi.reopenClosedTab();
+  };
+  byId('menu-bookmarks-bar').onclick = () => {
+    chromeMenuOpen = false;
+    syncOverlayState();
+    void desktopApi.toggleBookmarksBar();
+  };
+  const openLibrary = (tab: 'bookmarks' | 'history' | 'downloads') => {
+    closeAllMenusAndPages();
+    libraryTab = tab;
     libraryOpen = true;
     syncOverlayState();
     if (latestState) renderLibrary(latestState);
   };
+  byId('menu-bookmarks').onclick = () => openLibrary('bookmarks');
+  byId('menu-history').onclick = () => openLibrary('history');
+  byId('menu-downloads').onclick = () => openLibrary('downloads');
+  byId('menu-find').onclick = () => {
+    chromeMenuOpen = false;
+    syncOverlayState();
+    toggleFind(true);
+  };
+
+  const applyZoom = async (delta: number) => {
+    const res = await desktopApi.setZoomDelta(delta);
+    if (res?.zoomPercent) {
+      byId('menu-zoom-label').textContent = `${res.zoomPercent}%`;
+    }
+  };
+  byId('menu-zoom-out').onclick = () => void applyZoom(-0.5);
+  byId('menu-zoom-in').onclick = () => void applyZoom(0.5);
+  byId('menu-zoom-reset').onclick = () => void applyZoom(0);
+
+  byId('menu-ai-hub').onclick = () => {
+    closeAllMenusAndPages();
+    automationOpen = true;
+    syncOverlayState();
+  };
+  byId('menu-copy-master').onclick = async () => {
+    chromeMenuOpen = false;
+    syncOverlayState();
+    const res = await desktopApi.copyMasterPrompt();
+    byId('settings-feedback').textContent = res.ok ? (res.message || 'Master Prompt copied!') : (res.error || 'Copy failed');
+  };
+  byId('menu-keep-awake').onclick = () => {
+    const nextManual = !Boolean(latestState?.keepScreenAwakeManual);
+    void desktopApi.updateSettings({ keepScreenAwakeManual: nextManual });
+  };
+  byId('menu-settings').onclick = () => {
+    closeAllMenusAndPages();
+    byId('settings-feedback').textContent = '';
+    settingsOpen = true;
+    selectSettingsSection(settingsSection);
+    syncOverlayState();
+  };
+  byId('menu-exit').onclick = () => void desktopApi.exitApp();
+
+  // Library sidebar buttons
   byId('btn-close-library').onclick = () => {
     libraryOpen = false;
     syncOverlayState();
@@ -747,21 +1015,21 @@ function wireEvents(): void {
   document.querySelectorAll<HTMLButtonElement>('.lib-tab').forEach((btn) => {
     btn.onclick = () => {
       libraryTab = (btn.getAttribute('data-lib') as 'bookmarks' | 'history' | 'downloads') || 'bookmarks';
-      document.querySelectorAll('.lib-tab').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
       if (latestState) renderLibrary(latestState);
     };
   });
 
-  // Search Engine dropdown (hides native WebContentsView cleanly via setOverlayMode)
+  // Search Engine dropdown
   byId('btn-engine-picker').onclick = (e) => {
     e.stopPropagation();
+    chromeMenuOpen = false;
     engineDropdownOpen = !engineDropdownOpen;
     syncOverlayState();
   };
   document.addEventListener('click', () => {
-    if (engineDropdownOpen) {
+    if (engineDropdownOpen || chromeMenuOpen) {
       engineDropdownOpen = false;
+      chromeMenuOpen = false;
       syncOverlayState();
     }
   });
@@ -769,6 +1037,8 @@ function wireEvents(): void {
   const omnibox = byId<HTMLInputElement>('omnibox-input');
   omnibox.onkeydown = (e) => {
     if (e.key === 'Enter' && omnibox.value.trim()) {
+      closeAllMenusAndPages();
+      syncOverlayState();
       void desktopApi.navigate(omnibox.value);
     }
   };
@@ -821,6 +1091,7 @@ function wireEvents(): void {
   };
 
   byId('btn-sparkles-ai').onclick = () => {
+    chromeMenuOpen = false;
     quickAiOpen = true;
     syncOverlayState();
   };
@@ -829,15 +1100,20 @@ function wireEvents(): void {
     syncOverlayState();
   };
   byId('btn-quick-open-automation').onclick = () => {
-    quickAiOpen = false;
+    closeAllMenusAndPages();
     automationOpen = true;
     syncOverlayState();
+  };
+  byId('btn-quick-copy-master').onclick = async () => {
+    const res = await desktopApi.copyMasterPrompt();
+    byId('quick-ai-status-line').textContent = res.ok ? (res.message || 'Master Prompt copied!') : (res.error || 'Copy failed');
   };
   byId('btn-quick-stop').onclick = () => void desktopApi.emergencyStop();
   byId('btn-emergency-stop').onclick = () => void desktopApi.emergencyStop();
   byId('btn-resume-human').onclick = () => void desktopApi.resumeHumanStep();
 
   byId('btn-ai-automation').onclick = () => {
+    closeAllMenusAndPages();
     automationOpen = true;
     syncOverlayState();
   };
@@ -846,24 +1122,39 @@ function wireEvents(): void {
     syncOverlayState();
   };
 
-  byId('btn-settings').onclick = () => {
-    byId('settings-feedback').textContent = '';
-    settingsModalOpen = true;
+  // Full-Page Chrome Settings navigation & bindings
+  document.querySelectorAll<HTMLButtonElement>('#settings-page .sidebar-nav-btn').forEach((btn) => {
+    btn.onclick = () => selectSettingsSection(btn.getAttribute('data-sec') || 'general');
+  });
+  byId('btn-close-settings').onclick = () => {
+    settingsOpen = false;
     syncOverlayState();
   };
-  const closeSettings = () => {
-    settingsModalOpen = false;
-    syncOverlayState();
-  };
-  byId('btn-close-settings').onclick = closeSettings;
-  byId('btn-done-settings').onclick = closeSettings;
   byId('btn-settings-open-ai').onclick = () => {
-    settingsModalOpen = false;
+    closeAllMenusAndPages();
     automationOpen = true;
     syncOverlayState();
   };
-  byId<HTMLSelectElement>('settings-search-engine').onchange = (e) =>
+
+  const handleCopyMaster = async (feedbackId: string) => {
+    const res = await desktopApi.copyMasterPrompt();
+    byId(feedbackId).textContent = res.ok ? (res.message || 'Master Prompt copied to clipboard!') : (res.error || 'Copy failed');
+  };
+  const handleDownloadMaster = async (feedbackId: string) => {
+    const res = await desktopApi.downloadMasterPrompt();
+    byId(feedbackId).textContent = res.ok
+      ? `Saved cleanly to ${res.filePath || 'selected folder'}`
+      : (res.error || 'Download cancelled');
+  };
+  byId('btn-settings-copy-master').onclick = () => void handleCopyMaster('settings-feedback');
+  byId('btn-settings-dl-master').onclick = () => void handleDownloadMaster('settings-feedback');
+  byId('btn-hub-copy-master').onclick = () => void handleCopyMaster('master-prompt-feedback');
+  byId('btn-hub-dl-master').onclick = () => void handleDownloadMaster('master-prompt-feedback');
+
+  byId<HTMLSelectElement>('settings-search-engine').onchange = (e) => {
     void desktopApi.updateSettings({ searchEngineId: (e.target as HTMLSelectElement).value });
+    byId('settings-feedback').textContent = 'Search engine updated.';
+  };
   byId<HTMLInputElement>('settings-always-https').onchange = (e) =>
     void desktopApi.updateSettings({ alwaysUseHttps: (e.target as HTMLInputElement).checked });
   byId<HTMLInputElement>('settings-stop-redirects').onchange = (e) =>
@@ -872,6 +1163,14 @@ function wireEvents(): void {
     void desktopApi.updateSettings({ adBlockEnabled: (e.target as HTMLInputElement).checked });
   byId<HTMLInputElement>('settings-save-history').onchange = (e) =>
     void desktopApi.updateSettings({ saveHistoryEnabled: (e.target as HTMLInputElement).checked });
+  byId<HTMLInputElement>('settings-awake-ai').onchange = (e) => {
+    void desktopApi.updateSettings({ keepScreenAwakeDuringAi: (e.target as HTMLInputElement).checked });
+    byId('settings-feedback').textContent = 'Auto Keep-Awake preference saved.';
+  };
+  byId<HTMLInputElement>('settings-awake-manual').onchange = (e) => {
+    void desktopApi.updateSettings({ keepScreenAwakeManual: (e.target as HTMLInputElement).checked });
+    byId('settings-feedback').textContent = 'Manual Keep-Awake preference saved.';
+  };
   byId('btn-save-bridge-url').onclick = async () => {
     const val = byId<HTMLInputElement>('settings-bridge-url').value.trim();
     await desktopApi.updateSettings({ bridgeUrl: val });
@@ -886,18 +1185,18 @@ function wireEvents(): void {
   byId('btn-clear-cache').onclick = () => void runClear('cache', 'Browser cache');
   byId('btn-clear-all-data').onclick = () => void runClear('all', 'All browsing data');
 
-  byId('tab-live-mcp').onclick = () => {
-    byId('tab-live-mcp').classList.add('active');
-    byId('tab-free-copy').classList.remove('active');
-    byId('panel-live-mcp').classList.remove('hidden');
-    byId('panel-free-copy').classList.add('hidden');
+  // AI Automation Hub Sidebar Tabs
+  const switchHubTab = (active: 'live' | 'master' | 'free') => {
+    byId('tab-live-mcp').classList.toggle('active', active === 'live');
+    byId('tab-master-prompt').classList.toggle('active', active === 'master');
+    byId('tab-free-copy').classList.toggle('active', active === 'free');
+    byId('panel-live-mcp').classList.toggle('hidden', active !== 'live');
+    byId('panel-master-prompt').classList.toggle('hidden', active !== 'master');
+    byId('panel-free-copy').classList.toggle('hidden', active !== 'free');
   };
-  byId('tab-free-copy').onclick = () => {
-    byId('tab-free-copy').classList.add('active');
-    byId('tab-live-mcp').classList.remove('active');
-    byId('panel-free-copy').classList.remove('hidden');
-    byId('panel-live-mcp').classList.add('hidden');
-  };
+  byId('tab-live-mcp').onclick = () => switchHubTab('live');
+  byId('tab-master-prompt').onclick = () => switchHubTab('master');
+  byId('tab-free-copy').onclick = () => switchHubTab('free');
 
   byId('btn-copy-form-prompt').onclick = async () => {
     const res = await desktopApi.copyZeroMcpPrompt();
@@ -975,40 +1274,108 @@ function wireEvents(): void {
     syncOverlayState();
   };
 
-  // Standard Desktop Browser Keyboard Shortcuts
+  // Subscribe to shortcuts dispatched from active webpage WebContentsView
+  desktopApi.onShortcut?.((action) => {
+    if (action === 'focus-omnibox') {
+      omnibox.focus();
+      omnibox.select();
+    } else if (action === 'open-find') {
+      toggleFind(true);
+    } else if (action === 'toggle-bookmark') {
+      void desktopApi.toggleBookmark();
+    } else if (action === 'open-history') {
+      openLibrary('history');
+    } else if (action === 'open-downloads') {
+      openLibrary('downloads');
+    } else if (action === 'open-bookmarks') {
+      openLibrary('bookmarks');
+    } else if (action === 'open-settings') {
+      closeAllMenusAndPages();
+      settingsOpen = true;
+      selectSettingsSection('general');
+      syncOverlayState();
+    } else if (action === 'open-clear-data') {
+      closeAllMenusAndPages();
+      settingsOpen = true;
+      selectSettingsSection('clear');
+      syncOverlayState();
+    }
+  });
+
+  // Complete Chrome & Edge Desktop Browser Keyboard Shortcuts
   window.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') {
+    const mod = e.ctrlKey || e.metaKey;
+    const shift = e.shiftKey;
+    const lower = e.key.toLowerCase();
+
+    if (mod && !shift && lower === 't') {
       e.preventDefault();
+      closeAllMenusAndPages();
+      syncOverlayState();
       void desktopApi.newTab({ isIncognito: false });
-    } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n') {
+    } else if (mod && shift && lower === 't') {
       e.preventDefault();
+      closeAllMenusAndPages();
+      syncOverlayState();
+      void desktopApi.reopenClosedTab();
+    } else if (mod && shift && lower === 'n') {
+      e.preventDefault();
+      closeAllMenusAndPages();
+      syncOverlayState();
       void desktopApi.newTab({ isIncognito: true });
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w' && latestState) {
+    } else if (((mod && !shift && lower === 'w') || (mod && e.key === 'F4')) && latestState) {
       e.preventDefault();
       void desktopApi.closeTab(latestState.activeTabId);
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
+    } else if (mod && shift && lower === 'b') {
+      e.preventDefault();
+      void desktopApi.toggleBookmarksBar();
+    } else if (mod && shift && lower === 'o') {
+      e.preventDefault();
+      openLibrary('bookmarks');
+    } else if (mod && shift && (e.key === 'Delete' || e.key === 'Backspace')) {
+      e.preventDefault();
+      closeAllMenusAndPages();
+      settingsOpen = true;
+      selectSettingsSection('clear');
+      syncOverlayState();
+    } else if ((mod && !shift && lower === 'l') || (e.altKey && lower === 'd')) {
       e.preventDefault();
       omnibox.focus();
       omnibox.select();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+    } else if (mod && !shift && lower === 'f') {
       e.preventDefault();
       toggleFind(true);
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+    } else if (mod && !shift && lower === 'd') {
       e.preventDefault();
       void desktopApi.toggleBookmark();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
+    } else if (mod && !shift && e.key === ',') {
       e.preventDefault();
-      libraryTab = 'history';
-      libraryOpen = true;
+      closeAllMenusAndPages();
+      settingsOpen = true;
+      selectSettingsSection('general');
       syncOverlayState();
-      if (latestState) renderLibrary(latestState);
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
+    } else if (mod && !shift && lower === 'h') {
       e.preventDefault();
-      libraryTab = 'downloads';
-      libraryOpen = true;
-      syncOverlayState();
-      if (latestState) renderLibrary(latestState);
-    } else if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') || e.key === 'F5') {
+      openLibrary('history');
+    } else if (mod && !shift && lower === 'j') {
+      e.preventDefault();
+      openLibrary('downloads');
+    } else if (mod && e.key === 'Tab') {
+      e.preventDefault();
+      void desktopApi.switchTabDelta(shift ? -1 : 1);
+    } else if (mod && !shift && /^[1-9]$/.test(e.key)) {
+      e.preventDefault();
+      void desktopApi.switchTabIndex(Number(e.key));
+    } else if (mod && (e.key === '+' || e.key === '=')) {
+      e.preventDefault();
+      void applyZoom(0.1);
+    } else if (mod && e.key === '-') {
+      e.preventDefault();
+      void applyZoom(-0.1);
+    } else if (mod && e.key === '0') {
+      e.preventDefault();
+      void applyZoom(0);
+    } else if ((mod && lower === 'r') || e.key === 'F5') {
       e.preventDefault();
       void desktopApi.reload();
     } else if (e.altKey && e.key === 'ArrowLeft') {
@@ -1017,15 +1384,14 @@ function wireEvents(): void {
     } else if (e.altKey && e.key === 'ArrowRight') {
       e.preventDefault();
       void desktopApi.goForward();
+    } else if (e.altKey && e.key === 'Home') {
+      e.preventDefault();
+      closeAllMenusAndPages();
+      syncOverlayState();
+      void desktopApi.goHome();
     } else if (e.key === 'Escape') {
       if (!findBar.classList.contains('hidden')) toggleFind(false);
-      quickAiOpen = false;
-      automationOpen = false;
-      settingsModalOpen = false;
-      customApiModalOpen = false;
-      speedDialModalOpen = false;
-      libraryOpen = false;
-      engineDropdownOpen = false;
+      closeAllMenusAndPages();
       syncOverlayState();
     }
   });

@@ -132,6 +132,46 @@ export class WebAdBlockEngine {
     const reqHost = extractNormalizedHost(requestUrl);
     if (!reqHost) return false;
     if (isSafeGovernmentDomain(reqHost)) return false;
+
+    // 1. Strict YouTube & first-party ad URL patterns (checked BEFORE same-host bypass)
+    const lower = requestUrl.toLowerCase();
+    if (reqHost === 'youtube.com' || reqHost.endsWith('.youtube.com') || reqHost === 'youtu.be') {
+      if (
+        lower.includes('/pagead/') ||
+        lower.includes('/api/stats/ads') ||
+        lower.includes('/api/stats/atr') ||
+        lower.includes('/ptracking') ||
+        lower.includes('/get_midroll_info') ||
+        lower.includes('/youtubei/v1/player/ad_break') ||
+        lower.includes('/pcs/activeview') ||
+        lower.includes('adunit=')
+      ) {
+        return true;
+      }
+    }
+    if (reqHost === 'googlevideo.com' || reqHost.endsWith('.googlevideo.com')) {
+      return (
+        lower.includes('&oad=') ||
+        lower.includes('?oad=') ||
+        lower.includes('&adformat=') ||
+        lower.includes('?adformat=') ||
+        lower.includes('&ctier=l') ||
+        lower.includes('ad_type=')
+      );
+    }
+    if (
+      lower.includes('/pagead/js/adsbygoogle') ||
+      lower.includes('/pagead/ads?') ||
+      lower.includes('/gampad/ads') ||
+      lower.includes('/adserver/') ||
+      lower.includes('/ads/prebid') ||
+      lower.includes('/popunder.') ||
+      lower.includes('/vast.xml')
+    ) {
+      return true;
+    }
+
+    // 2. Never block non-ad first-party assets
     if (pageHost && reqHost === pageHost) return false;
 
     return matchesHostOrParent(reqHost, this.blockedHosts);

@@ -37,6 +37,36 @@ test('AdBlock blocks exact & subdomain ad hosts while protecting .gov.in/.nic.in
   );
 });
 
+test('AdBlock strictly blocks YouTube first-party ads & ad chunks without breaking real videos', () => {
+  const engine = new WebAdBlockEngine();
+  // First-party YouTube ad endpoints MUST be blocked even when pageHost === reqHost
+  assert.equal(
+    engine.shouldBlockRequest('https://www.youtube.com/pagead/adview?ai=123', 'https://www.youtube.com/watch?v=abc'),
+    true
+  );
+  assert.equal(
+    engine.shouldBlockRequest('https://www.youtube.com/api/stats/ads?event=start', 'https://www.youtube.com/watch?v=abc'),
+    true
+  );
+  assert.equal(
+    engine.shouldBlockRequest('https://www.youtube.com/youtubei/v1/player/ad_break?key=xyz', 'https://www.youtube.com/watch?v=abc'),
+    true
+  );
+  assert.equal(
+    engine.shouldBlockRequest('https://rr1---sn-abc.googlevideo.com/videoplayback?id=123&adformat=15_2_1', 'https://www.youtube.com/watch?v=abc'),
+    true
+  );
+  // Real YouTube watch page & real videoplayback stream MUST NEVER be blocked!
+  assert.equal(
+    engine.shouldBlockRequest('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://www.youtube.com/'),
+    false
+  );
+  assert.equal(
+    engine.shouldBlockRequest('https://rr1---sn-abc.googlevideo.com/videoplayback?expire=9999&itag=22&mime=video/mp4', 'https://www.youtube.com/watch?v=abc'),
+    false
+  );
+});
+
 test('AdBlock supports per-site pause and performs 1,000 lookups in under 50ms', () => {
   const engine = new WebAdBlockEngine();
   engine.setPausedSites(['news.example.com']);

@@ -6,10 +6,12 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardCopy,
+  Download,
   Edit3,
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   KeyRound,
   Link2,
   Play,
@@ -22,6 +24,12 @@ import {
   Trash2,
   Wifi,
 } from 'lucide-react';
+import {
+  NAVAI_MCP_TOOL_COUNT,
+  NAVAI_TASK_CHECKLIST_COUNT,
+  copyMasterPromptToClipboard,
+  downloadMasterPromptFile,
+} from '../data/masterPrompt';
 import {
   AI_PRESETS,
   AiConnectorRecord,
@@ -623,6 +631,51 @@ export const AiAutomationHub: React.FC<AiAutomationHubProps> = ({
 
       {activeTab === 'automation' ? (
         <div className="space-y-4">
+          {/* 0. 1-Click Master Prompt & 371-Task Checklist Card */}
+          <div className="p-3.5 rounded-2xl border border-sky-300/60 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/30 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-bold flex items-center gap-1.5 text-[#0284C7] dark:text-[#00D4FF]">
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  NavAI Master Prompt &amp; {NAVAI_TASK_CHECKLIST_COUNT}-Task Playbook
+                </p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                  {NAVAI_MCP_TOOL_COUNT} distinct MCP tools · Zero-PII manual rules · Paste directly into ChatGPT, Claude, Grok, Gemini, or Sarvam.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                data-testid="copy-master-prompt-btn"
+                onClick={async () => {
+                  const ok = await copyMasterPromptToClipboard();
+                  onNotify(
+                    ok
+                      ? 'Master Prompt & 371-Task Checklist copied!'
+                      : 'Could not copy automatically — use Download .md'
+                  );
+                }}
+                className="flex-1 min-w-[150px] py-2 px-3 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <ClipboardCopy className="w-3.5 h-3.5" />
+                1-Click Copy Master Prompt
+              </button>
+              <button
+                type="button"
+                data-testid="download-master-prompt-btn"
+                onClick={() => {
+                  downloadMasterPromptFile();
+                  onNotify('Downloading NavAI_Browser_Master_Prompt_and_Checklist.md');
+                }}
+                className="px-3 py-2 rounded-xl border border-sky-300 dark:border-sky-700 bg-white dark:bg-[#0F172A] text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-sky-50 dark:hover:bg-slate-800"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download .md
+              </button>
+            </div>
+          </div>
+
           {/* 1. Explicit Connect & Test Bridge Card */}
           <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">

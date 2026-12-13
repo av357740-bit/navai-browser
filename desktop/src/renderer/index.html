@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NavAI Browser — Desktop v1.3.0</title>
+  <title>NavAI Browser — Official Desktop v1.4.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -11,9 +11,10 @@
     <header class="chrome-header">
       <div class="tab-strip">
         <div id="tab-list" class="tab-list"></div>
-        <button id="btn-new-tab" class="icon-btn" title="New Tab (Ctrl+T)">+</button>
+        <button id="btn-new-tab" class="tab-add-btn" title="New Tab (Ctrl+T)">+</button>
         <button id="btn-new-incognito" class="incognito-btn" title="New Private Tab (Ctrl+Shift+N)">Private</button>
       </div>
+
       <div class="omnibox-row">
         <div class="nav-controls">
           <button id="btn-back" class="icon-btn" title="Back (Alt+Left)">&#8592;</button>
@@ -30,16 +31,55 @@
             <div id="engine-dropdown" class="engine-dropdown hidden"></div>
           </div>
           <input id="omnibox-input" type="text" placeholder="Search or enter website URL (Ctrl+L)" autocomplete="off" />
-          <button id="btn-bookmark" class="icon-btn mini-btn" title="Bookmark Page">&#9734;</button>
-          <button id="btn-sparkles-ai" class="sparkles-btn" title="Quick AI Status">&#10024; AI</button>
+          <button id="btn-bookmark" class="icon-btn mini-btn" title="Bookmark Page (Ctrl+D)">&#9734;</button>
+          <button id="btn-sparkles-ai" class="sparkles-btn" title="Quick AI Status &amp; Controls">
+            <span id="ai-status-dot" class="status-dot"></span>
+            <span id="ai-btn-label">AI</span>
+          </button>
         </div>
 
-        <button id="btn-adblock" class="secondary-btn" title="Toggle Offline AdBlock">Shield: 0</button>
-        <button id="btn-find" class="icon-btn" title="Find in Page (Ctrl+F)">&#128269;</button>
-        <button id="btn-library" class="secondary-btn" title="Bookmarks, History &amp; Downloads">Library</button>
-        <button id="btn-ai-automation" class="settings-btn" title="AI Automation &amp; Live Bridge">AI Automation</button>
-        <button id="btn-settings" class="icon-btn" title="Browser Settings">&#9881;</button>
+        <button id="btn-adblock" class="toolbar-chip" title="Toggle Offline AdBlock Shield">Shield: 0</button>
+        <button id="btn-awake-indicator" class="toolbar-chip hidden" title="Screen Awake Active — Click to manage">Awake</button>
+        <button id="btn-ai-automation" class="toolbar-accent-btn" title="AI Automation Hub &amp; 32 MCP Tools">AI Hub</button>
+
+        <div class="chrome-menu-wrap">
+          <button id="btn-chrome-menu" class="icon-btn menu-dots-btn" title="Customize and control NavAI Browser" aria-label="Menu">&#8942;</button>
+          <div id="chrome-menu-dropdown" class="chrome-menu-dropdown hidden">
+            <button id="menu-new-tab" class="chrome-menu-item"><span>New Tab</span><span class="menu-shortcut">Ctrl+T</span></button>
+            <button id="menu-new-private" class="chrome-menu-item"><span>New Private Tab</span><span class="menu-shortcut">Ctrl+Shift+N</span></button>
+            <button id="menu-reopen-tab" class="chrome-menu-item"><span>Reopen Closed Tab</span><span class="menu-shortcut">Ctrl+Shift+T</span></button>
+            <div class="chrome-menu-sep"></div>
+            <button id="menu-bookmarks-bar" class="chrome-menu-item"><span>Show Bookmarks Bar</span><span class="menu-shortcut">Ctrl+Shift+B</span></button>
+            <button id="menu-bookmarks" class="chrome-menu-item"><span>Bookmark Manager</span><span class="menu-shortcut">Ctrl+Shift+O</span></button>
+            <button id="menu-history" class="chrome-menu-item"><span>History</span><span class="menu-shortcut">Ctrl+H</span></button>
+            <button id="menu-downloads" class="chrome-menu-item"><span>Downloads</span><span class="menu-shortcut">Ctrl+J</span></button>
+            <div class="chrome-menu-sep"></div>
+            <button id="menu-find" class="chrome-menu-item"><span>Find in Page</span><span class="menu-shortcut">Ctrl+F</span></button>
+            <div class="chrome-menu-zoom">
+              <span>Zoom</span>
+              <div class="zoom-controls">
+                <button id="menu-zoom-out" class="zoom-btn" title="Zoom Out">&minus;</button>
+                <span id="menu-zoom-label" class="zoom-label">100%</span>
+                <button id="menu-zoom-in" class="zoom-btn" title="Zoom In">+</button>
+                <button id="menu-zoom-reset" class="zoom-btn" title="Reset Zoom">1:1</button>
+              </div>
+            </div>
+            <div class="chrome-menu-sep"></div>
+            <button id="menu-ai-hub" class="chrome-menu-item"><span>AI Automation Hub (32 Tools)</span><span class="menu-shortcut">MCP</span></button>
+            <button id="menu-copy-master" class="chrome-menu-item"><span>Copy 371-Task Master Prompt</span><span class="menu-shortcut">1-Click</span></button>
+            <button id="menu-keep-awake" class="chrome-menu-item">
+              <span>Keep Screen Awake</span>
+              <span id="menu-awake-state" class="menu-shortcut">Auto</span>
+            </button>
+            <div class="chrome-menu-sep"></div>
+            <button id="menu-settings" class="chrome-menu-item"><span>Settings</span><span class="menu-shortcut">Ctrl+,</span></button>
+            <button id="menu-exit" class="chrome-menu-item danger-text"><span>Exit NavAI Browser</span><span class="menu-shortcut">Alt+F4</span></button>
+          </div>
+        </div>
       </div>
+
+      <!-- Toggleable Chrome/Edge Bookmarks Bar (Ctrl+Shift+B · 32px height matching main.ts topOffset) -->
+      <div id="bookmarks-bar" class="bookmarks-bar hidden" role="toolbar" aria-label="Bookmarks Bar"></div>
 
       <div id="find-bar" class="find-bar hidden">
         <input id="find-input" type="text" placeholder="Find on page..." />
@@ -47,73 +87,133 @@
         <button id="btn-find-next" class="secondary-btn">Next</button>
         <button id="btn-find-close" class="icon-btn">&times;</button>
       </div>
-
-      <div id="ai-live-banner" class="ai-live-banner hidden">
-        <span id="ai-live-text" class="ai-live-text"></span>
-        <div class="ai-live-actions">
-          <button id="btn-resume-human" class="resume-btn hidden">Resume AI</button>
-          <button id="btn-emergency-stop" class="stop-btn">STOP AI</button>
-        </div>
-      </div>
     </header>
 
     <main id="viewport-area" class="viewport-area">
       <!-- Speed Dial Home rendered when active tab URL is navai://home -->
       <section id="home-view" class="home-view">
         <div class="home-brand">
-          <div class="brand-mark">N</div>
+          <div class="brand-logo-wrap" aria-label="NavAI Logo">
+            <svg width="52" height="52" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="navaiPcBgGrad" x1="0" y1="0" x2="100" y2="100" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#0EA5E9" />
+                  <stop offset="100%" stop-color="#0284C7" />
+                </linearGradient>
+                <linearGradient id="navaiPcAccentGrad" x1="20" y1="20" x2="80" y2="80" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#FFFFFF" />
+                  <stop offset="100%" stop-color="#E0F2FE" />
+                </linearGradient>
+              </defs>
+              <rect x="4" y="4" width="92" height="92" rx="24" fill="url(#navaiPcBgGrad)" />
+              <circle cx="50" cy="50" r="34" stroke="rgba(255,255,255,0.22)" stroke-width="2" />
+              <path d="M50 18L61 45L82 50L61 55L50 82L39 55L18 50L39 45L50 18Z" fill="url(#navaiPcAccentGrad)" />
+              <circle cx="50" cy="50" r="6" fill="#0284C7" />
+              <circle cx="76" cy="24" r="4" fill="#BAE6FD" />
+            </svg>
+          </div>
           <div>
             <h1>NavAI Browser</h1>
-            <p class="brand-sub">Powered by Pravej Ahmad · Zero-PII Desktop Edition</p>
+            <p class="brand-sub">Powered by Pravej Ahmad &middot; Official Desktop v1.4.0 &middot; Zero-PII</p>
           </div>
         </div>
         <div class="home-search-box">
           <span id="home-engine-svg"></span>
-          <input id="home-search-input" type="text" placeholder="Search securely or enter URL..." />
-          <button id="btn-home-go" class="primary-btn">Go</button>
+          <input id="home-search-input" type="text" placeholder="Search securely or enter website URL..." />
+          <button id="btn-home-go" class="primary-btn">Search</button>
         </div>
         <div id="quick-links-grid" class="quick-links-grid"></div>
       </section>
 
-      <!-- Add / Edit Speed Dial Site Modal -->
-      <section id="speed-dial-modal" class="overlay-backdrop hidden">
-        <div class="panel-card custom-api-card">
-          <div class="panel-head">
+      <!-- Dedicated Full-Page Chrome-Style Settings -->
+      <section id="settings-page" class="fullpage-shell hidden">
+        <aside class="chrome-sidebar">
+          <div class="chrome-sidebar-head">
+            <svg width="24" height="24" viewBox="0 0 100 100" fill="none">
+              <rect x="4" y="4" width="92" height="92" rx="24" fill="#0284C7" />
+              <path d="M50 18L61 45L82 50L61 55L50 82L39 55L18 50L39 45L50 18Z" fill="#FFFFFF" />
+              <circle cx="50" cy="50" r="6" fill="#0284C7" />
+            </svg>
             <div>
-              <h2 id="speed-dial-modal-title">Add Speed Dial Bookmark</h2>
-              <p class="panel-sub">Shows real website icon automatically on Start Page</p>
+              <strong>Settings</strong>
+              <div class="sidebar-sub">NavAI Browser v1.4.0</div>
             </div>
-            <button id="btn-close-speed-dial" class="icon-btn">&times;</button>
           </div>
-          <div class="form-stack">
-            <div>
-              <p class="cred-label" style="margin-bottom:6px;">Popular Quick-Pin Sites</p>
-              <div id="sd-popular-chips" class="preset-pills"></div>
-            </div>
-            <label>Site Name <input id="sd-title-input" type="text" placeholder="e.g. Wikipedia or Bihar Board" /></label>
-            <label>Website URL <input id="sd-url-input" type="text" placeholder="https://en.wikipedia.org" /></label>
-            <p id="sd-error" class="error-line hidden"></p>
+          <nav class="chrome-sidebar-nav">
+            <button class="sidebar-nav-btn active" data-sec="general">General &amp; Startup</button>
+            <button class="sidebar-nav-btn" data-sec="search">Search Engine</button>
+            <button class="sidebar-nav-btn" data-sec="privacy">Privacy &amp; Ad-Block</button>
+            <button class="sidebar-nav-btn" data-sec="ai">AI Automation &amp; Awake</button>
+            <button class="sidebar-nav-btn" data-sec="clear">Clear Browsing Data</button>
+            <button class="sidebar-nav-btn" data-sec="about">About NavAI Browser</button>
+          </nav>
+          <div class="chrome-sidebar-footer">
+            <button id="btn-close-settings" class="secondary-btn full-width-btn">&larr; Back to Browser</button>
           </div>
-          <div class="modal-footer">
-            <button id="btn-cancel-speed-dial" class="secondary-btn">Cancel</button>
-            <button id="btn-save-speed-dial" class="primary-btn">Save Shortcut</button>
-          </div>
-        </div>
-      </section>
+        </aside>
 
-      <!-- Desktop Browser Settings Modal -->
-      <section id="settings-modal" class="overlay-backdrop hidden">
-        <div class="panel-card custom-api-card">
-          <div class="panel-head">
-            <div>
-              <h2>Browser Settings</h2>
-              <p class="panel-sub">NavAI Desktop v1.3.0 · Powered by Pravej Ahmad · Zero-PII</p>
-            </div>
-            <button id="btn-close-settings" class="icon-btn">&times;</button>
+        <div class="chrome-settings-main">
+          <div class="settings-top-bar">
+            <h2 id="settings-section-title">General &amp; Startup</h2>
+            <span id="settings-feedback" class="feedback-badge"></span>
           </div>
-          <div class="form-stack">
-            <label>Default Search Engine
-              <select id="settings-search-engine">
+
+          <!-- Section: General -->
+          <div class="settings-section" data-sec-panel="general">
+            <div class="chrome-card">
+              <h3>Browser Defaults &amp; Navigation</h3>
+              <label class="toggle-row">
+                <div>
+                  <strong>Always Use HTTPS</strong>
+                  <div class="row-sub">Automatically upgrade insecure HTTP URLs to HTTPS</div>
+                </div>
+                <input id="settings-always-https" type="checkbox" checked />
+              </label>
+              <label class="toggle-row">
+                <div>
+                  <strong>Stop App Redirects</strong>
+                  <div class="row-sub">Block intent:// and forced external app open dialogs</div>
+                </div>
+                <input id="settings-stop-redirects" type="checkbox" checked />
+              </label>
+              <label class="toggle-row">
+                <div>
+                  <strong>Save Local Browsing History</strong>
+                  <div class="row-sub">Stored 100% locally on this Windows PC (Zero-PII)</div>
+                </div>
+                <input id="settings-save-history" type="checkbox" checked />
+              </label>
+            </div>
+
+            <div class="chrome-card">
+              <h3>Keyboard Shortcuts (Chrome &amp; Edge Standard)</h3>
+              <div class="shortcuts-grid">
+                <div><span>New Tab</span><code>Ctrl+T</code></div>
+                <div><span>Close Current Tab</span><code>Ctrl+W</code></div>
+                <div><span>Reopen Closed Tab</span><code>Ctrl+Shift+T</code></div>
+                <div><span>New Private Tab</span><code>Ctrl+Shift+N</code></div>
+                <div><span>Toggle Bookmarks Bar</span><code>Ctrl+Shift+B</code></div>
+                <div><span>Bookmark This Page</span><code>Ctrl+D</code></div>
+                <div><span>Bookmark Manager</span><code>Ctrl+Shift+O</code></div>
+                <div><span>Focus Address Bar</span><code>Ctrl+L / Alt+D</code></div>
+                <div><span>Reload / Hard Reload</span><code>Ctrl+R / Ctrl+Shift+R</code></div>
+                <div><span>Next / Prev Tab</span><code>Ctrl+Tab / Ctrl+Shift+Tab</code></div>
+                <div><span>Jump to Tab 1–8 / Last</span><code>Ctrl+1..8 / Ctrl+9</code></div>
+                <div><span>Back / Forward / Home</span><code>Alt+&larr; / Alt+&rarr; / Alt+Home</code></div>
+                <div><span>Find in Page</span><code>Ctrl+F</code></div>
+                <div><span>History / Downloads</span><code>Ctrl+H / Ctrl+J</code></div>
+                <div><span>Zoom In / Out / Reset</span><code>Ctrl++ / Ctrl+- / Ctrl+0</code></div>
+                <div><span>Settings / Clear Data</span><code>Ctrl+, / Ctrl+Shift+Del</code></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Section: Search Engine -->
+          <div class="settings-section hidden" data-sec-panel="search">
+            <div class="chrome-card">
+              <h3>Default Search Engine</h3>
+              <p class="panel-sub">Used in the address bar and Start Page search box.</p>
+              <select id="settings-search-engine" class="chrome-select">
                 <option value="google">Google</option>
                 <option value="duckduckgo">DuckDuckGo</option>
                 <option value="brave">Brave Search</option>
@@ -122,87 +222,135 @@
                 <option value="yahoo">Yahoo</option>
                 <option value="yandex">Yandex</option>
               </select>
-            </label>
-            <label class="checkbox-row"><input id="settings-always-https" type="checkbox" checked /> Always Use HTTPS (auto-upgrade insecure links)</label>
-            <label class="checkbox-row"><input id="settings-stop-redirects" type="checkbox" checked /> Stop App Redirects (block intent:// &amp; app prompts)</label>
-            <label class="checkbox-row"><input id="settings-adblock" type="checkbox" checked /> Offline AdBlock &amp; Tracker Shield</label>
-            <label class="checkbox-row"><input id="settings-save-history" type="checkbox" checked /> Save Browsing History locally</label>
-            <label>Custom Cloudflare Bridge URL
+            </div>
+          </div>
+
+          <!-- Section: Privacy -->
+          <div class="settings-section hidden" data-sec-panel="privacy">
+            <div class="chrome-card">
+              <h3>Privacy Shield &amp; Offline Ad-Blocker</h3>
+              <label class="toggle-row">
+                <div>
+                  <strong>Offline AdBlock &amp; Tracker Shield</strong>
+                  <div class="row-sub">Blocks ad networks automatically while safelisting Indian govt &amp; banking portals</div>
+                </div>
+                <input id="settings-adblock" type="checkbox" checked />
+              </label>
+              <div class="info-strip">
+                <strong>Zero-PII Guarantee:</strong> NavAI Browser uses 0% Firebase and never uploads your form values, OTPs, passwords, or browsing history to any server.
+              </div>
+            </div>
+          </div>
+
+          <!-- Section: AI Automation & Keep Screen Awake -->
+          <div class="settings-section hidden" data-sec-panel="ai">
+            <div class="chrome-card">
+              <h3>Keep Screen Awake (Anti-Sleep Guard)</h3>
+              <p class="panel-sub">Prevents Windows display sleep during long AI form-filling or research sessions.</p>
+              <label class="toggle-row">
+                <div>
+                  <strong>Keep Screen Awake Automatically During Live AI</strong>
+                  <div class="row-sub">Activates display wake lock automatically while AI Bridge is connected</div>
+                </div>
+                <input id="settings-awake-ai" type="checkbox" checked />
+              </label>
+              <label class="toggle-row">
+                <div>
+                  <strong>Keep Screen Awake Manually (Always On)</strong>
+                  <div class="row-sub">Keeps screen awake even when AI is idle</div>
+                </div>
+                <input id="settings-awake-manual" type="checkbox" />
+              </label>
+            </div>
+
+            <div class="chrome-card">
+              <h3>Cloudflare AI Bridge Endpoint</h3>
               <div class="bridge-row">
                 <input id="settings-bridge-url" type="text" placeholder="https://navai-mcp-bridge.workers.dev" />
-                <button id="btn-save-bridge-url" class="secondary-btn">Save URL</button>
+                <button id="btn-save-bridge-url" class="primary-btn">Save URL</button>
               </div>
-            </label>
-            <div class="bridge-box">
-              <span class="cred-label">Clear Browsing Data (This PC)</span>
-              <div class="preset-pills">
+              <div class="row-actions" style="margin-top:8px;">
+                <button id="btn-settings-open-ai" class="secondary-btn">Open Full AI Automation Hub</button>
+                <button id="btn-settings-copy-master" class="secondary-btn">Copy 371-Task Master Prompt</button>
+                <button id="btn-settings-dl-master" class="secondary-btn">Download Master Prompt (.md)</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Section: Clear Data -->
+          <div class="settings-section hidden" data-sec-panel="clear">
+            <div class="chrome-card">
+              <h3>Clear Browsing Data (This PC Only)</h3>
+              <p class="panel-sub">Delete local browsing traces cleanly without touching your AI connector tokens.</p>
+              <div class="preset-pills" style="margin-top:8px;">
                 <button id="btn-clear-history" class="secondary-btn">Clear History</button>
                 <button id="btn-clear-cookies" class="secondary-btn">Clear Cookies</button>
                 <button id="btn-clear-cache" class="secondary-btn">Clear Cache</button>
-                <button id="btn-clear-all-data" class="danger-btn">Clear All Data</button>
+                <button id="btn-clear-all-data" class="danger-btn">Clear All Browsing Data</button>
               </div>
             </div>
-            <p id="settings-feedback" class="feedback-line"></p>
           </div>
-          <div class="modal-footer">
-            <button id="btn-settings-open-ai" class="secondary-btn">Open AI Automation</button>
-            <button id="btn-done-settings" class="primary-btn">Done</button>
+
+          <!-- Section: About -->
+          <div class="settings-section hidden" data-sec-panel="about">
+            <div class="chrome-card">
+              <h3>About NavAI Browser Desktop</h3>
+              <p class="panel-sub"><strong>Version:</strong> 1.4.0 (Official Chromium Desktop Edition)</p>
+              <p class="panel-sub"><strong>Created by:</strong> Pravej Ahmad</p>
+              <p class="panel-sub"><strong>Capabilities:</strong> 32 Non-Overlapping MCP Tools &middot; 371-Task Master Prompt &middot; 60s Offline Queue &middot; Zero-PII Human-in-the-Loop Safety &middot; Keep Screen Awake.</p>
+              <p class="panel-sub"><strong>Device ID:</strong> <span id="about-device-id" class="mono"></span></p>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- Library Modal (Bookmarks / History / Downloads) -->
-      <section id="library-modal" class="overlay-backdrop hidden">
-        <div class="panel-card automation-card">
-          <div class="panel-head">
-            <div>
-              <h2>Browser Library</h2>
-              <p class="panel-sub">Saved locally on this PC · Zero-PII</p>
-            </div>
-            <button id="btn-close-library" class="icon-btn">&times;</button>
+      <!-- Full-Page Library (Bookmarks / History / Downloads) -->
+      <section id="library-page" class="fullpage-shell hidden">
+        <aside class="chrome-sidebar">
+          <div class="chrome-sidebar-head">
+            <strong>Library</strong>
           </div>
-          <div class="preset-pills">
-            <button class="preset-btn lib-tab active" data-lib="bookmarks">Bookmarks</button>
-            <button class="preset-btn lib-tab" data-lib="history">History</button>
-            <button class="preset-btn lib-tab" data-lib="downloads">Downloads</button>
+          <nav class="chrome-sidebar-nav">
+            <button class="sidebar-nav-btn lib-tab active" data-lib="bookmarks">Bookmarks</button>
+            <button class="sidebar-nav-btn lib-tab" data-lib="history">History</button>
+            <button class="sidebar-nav-btn lib-tab" data-lib="downloads">Downloads</button>
+          </nav>
+          <div class="chrome-sidebar-footer">
+            <button id="btn-close-library" class="secondary-btn full-width-btn">&larr; Back to Browser</button>
+          </div>
+        </aside>
+        <div class="chrome-settings-main">
+          <div class="settings-top-bar">
+            <h2 id="library-section-title">Bookmarks</h2>
+            <span class="panel-sub">Saved locally on this PC &middot; Zero-PII</span>
           </div>
           <div id="library-content" class="item-stack"></div>
         </div>
       </section>
 
-      <!-- Sparkles Quick Status Popover -->
-      <section id="quick-ai-modal" class="overlay-backdrop hidden">
-        <div class="panel-card quick-ai-card">
-          <div class="panel-head">
-            <h2>Quick AI Bridge Status</h2>
-            <button id="btn-close-quick-ai" class="icon-btn">&times;</button>
+      <!-- Full-Page AI Automation Hub -->
+      <section id="automation-page" class="fullpage-shell hidden">
+        <aside class="chrome-sidebar">
+          <div class="chrome-sidebar-head">
+            <strong>AI Automation Hub</strong>
           </div>
-          <p id="quick-ai-status-line" class="status-line"></p>
-          <div id="quick-ai-models" class="item-stack"></div>
-          <div class="panel-actions">
-            <button id="btn-quick-open-automation" class="primary-btn">Open AI Automation</button>
-            <button id="btn-quick-stop" class="danger-btn hidden">Emergency STOP</button>
+          <nav class="chrome-sidebar-nav">
+            <button id="tab-live-mcp" class="sidebar-nav-btn active">Live Bridge &amp; 32 Tools</button>
+            <button id="tab-master-prompt" class="sidebar-nav-btn">371-Task Master Prompt</button>
+            <button id="tab-free-copy" class="sidebar-nav-btn">Offline Copy-Paste AI</button>
+          </nav>
+          <div class="chrome-sidebar-footer">
+            <button id="btn-close-automation" class="secondary-btn full-width-btn">&larr; Back to Browser</button>
           </div>
-        </div>
-      </section>
+        </aside>
 
-      <!-- Settings -> AI Automation Overlay -->
-      <section id="automation-overlay" class="overlay-backdrop hidden">
-        <div class="panel-card automation-card">
-          <div class="panel-head">
-            <div>
-              <h2>AI Automation Hub</h2>
-              <p class="panel-sub">Zero-PII Cloudflare MCP Bridge · Grok · Sarvam · Custom APIs</p>
-            </div>
-            <button id="btn-close-automation" class="icon-btn">&times;</button>
-          </div>
-
-          <div class="preset-pills">
-            <button id="tab-live-mcp" class="preset-btn active">Live AI Bridge &amp; Custom APIs</button>
-            <button id="tab-free-copy" class="preset-btn">Free Copy-Paste AI (Offline)</button>
-          </div>
-
+        <div class="chrome-settings-main">
           <div id="panel-live-mcp" class="item-stack">
+            <div class="settings-top-bar">
+              <h2>Live AI Bridge &amp; Permanent Connectors</h2>
+              <span class="panel-sub">365-Day Pinned Tokens &middot; 60s Offline Queue &middot; Zero-PII</span>
+            </div>
+
             <div class="bridge-box">
               <label for="bridge-url-input">Cloudflare Bridge URL</label>
               <div class="bridge-row">
@@ -213,7 +361,7 @@
             </div>
 
             <div class="generator-box">
-              <h3>Generate Connector</h3>
+              <h3>Generate Permanent Connector (32 MCP Tools)</h3>
               <div class="preset-pills" id="preset-row">
                 <button class="preset-btn active" data-preset="Sarvam AI">Sarvam AI</button>
                 <button class="preset-btn" data-preset="ChatGPT">ChatGPT</button>
@@ -252,10 +400,28 @@
             </div>
           </div>
 
+          <div id="panel-master-prompt" class="item-stack hidden">
+            <div class="settings-top-bar">
+              <h2>Zero-PII Master Prompt &amp; 371-Task Checklist</h2>
+              <span class="panel-sub">Ready for ChatGPT, Claude, Gemini, Grok, Sarvam AI &amp; Cursor</span>
+            </div>
+            <div class="chrome-card">
+              <h3>1-Click AI Agent Instruction Pack</h3>
+              <p class="panel-sub">Paste this bundled prompt into any external AI chat connected to NavAI Browser. It teaches the AI all 32 non-overlapping MCP tools, 371 real-world tasks, Zero-PII safety rules, and mandatory human pause rules for CAPTCHA, OTP, Password, File Upload, Payment, and Final Submit.</p>
+              <div class="row-actions" style="margin-top:8px;">
+                <button id="btn-hub-copy-master" class="primary-btn">1-Click Copy Master Prompt</button>
+                <button id="btn-hub-dl-master" class="secondary-btn">Download Full Checklist (.md)</button>
+              </div>
+              <p id="master-prompt-feedback" class="feedback-line"></p>
+            </div>
+          </div>
+
           <div id="panel-free-copy" class="item-stack hidden">
+            <div class="settings-top-bar">
+              <h2>Free Copy-Paste AI Mode (100% Offline)</h2>
+            </div>
             <div class="bridge-box">
-              <h3>Free Copy-Paste AI Mode (100% Free, No Bridge Required)</h3>
-              <p class="panel-sub">Copy the current webpage form structure, paste into Sarvam AI / ChatGPT / Claude / Grok, then paste the AI JSON reply below.</p>
+              <p class="panel-sub">Copy the current webpage form structure, paste into any free AI chat, then paste the AI JSON reply below.</p>
               <div class="bridge-row">
                 <button id="btn-copy-form-prompt" class="primary-btn">Copy Active Page Form Prompt</button>
               </div>
@@ -265,6 +431,49 @@
               </div>
               <p id="zero-mcp-feedback" class="feedback-line"></p>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Add / Edit Speed Dial Site Modal -->
+      <section id="speed-dial-modal" class="overlay-backdrop hidden">
+        <div class="panel-card custom-api-card">
+          <div class="panel-head">
+            <div>
+              <h2 id="speed-dial-modal-title">Add Speed Dial Bookmark</h2>
+              <p class="panel-sub">Shows real website icon automatically on Start Page</p>
+            </div>
+            <button id="btn-close-speed-dial" class="icon-btn">&times;</button>
+          </div>
+          <div class="form-stack">
+            <div>
+              <p class="cred-label" style="margin-bottom:6px;">Popular Quick-Pin Sites</p>
+              <div id="sd-popular-chips" class="preset-pills"></div>
+            </div>
+            <label>Site Name <input id="sd-title-input" type="text" placeholder="e.g. Wikipedia or Bihar Board" /></label>
+            <label>Website URL <input id="sd-url-input" type="text" placeholder="https://en.wikipedia.org" /></label>
+            <p id="sd-error" class="error-line hidden"></p>
+          </div>
+          <div class="modal-footer">
+            <button id="btn-cancel-speed-dial" class="secondary-btn">Cancel</button>
+            <button id="btn-save-speed-dial" class="primary-btn">Save Shortcut</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Quick AI Status Popover -->
+      <section id="quick-ai-modal" class="overlay-backdrop hidden">
+        <div class="panel-card quick-ai-card">
+          <div class="panel-head">
+            <h2>Quick AI Bridge Status</h2>
+            <button id="btn-close-quick-ai" class="icon-btn">&times;</button>
+          </div>
+          <p id="quick-ai-status-line" class="status-line"></p>
+          <div id="quick-ai-models" class="item-stack"></div>
+          <div class="panel-actions">
+            <button id="btn-quick-copy-master" class="secondary-btn">Copy Master Prompt</button>
+            <button id="btn-quick-open-automation" class="primary-btn">Open AI Hub</button>
+            <button id="btn-quick-stop" class="danger-btn hidden">STOP AI</button>
           </div>
         </div>
       </section>
@@ -302,6 +511,21 @@
         </div>
       </section>
     </main>
+
+    <!-- Centered 50% Bottom Animated Blue-Cyan Flame HUD (sits in the 38px bottom reservation below WebContentsView) -->
+    <footer id="ai-flame-hud" class="ai-flame-dock hidden" role="status" aria-live="polite">
+      <div class="ai-flame-strip">
+        <canvas id="ai-flame-canvas" class="ai-flame-canvas"></canvas>
+        <div class="ai-flame-content">
+          <span id="ai-flame-dot" class="flame-health-dot"></span>
+          <span id="ai-flame-text" class="ai-flame-text">Ready for next command</span>
+          <div class="ai-flame-actions">
+            <button id="btn-resume-human" class="flame-resume-btn hidden">Resume</button>
+            <button id="btn-emergency-stop" class="flame-stop-btn">STOP</button>
+          </div>
+        </div>
+      </div>
+    </footer>
   </div>
   <script src="renderer.js"></script>
 </body>

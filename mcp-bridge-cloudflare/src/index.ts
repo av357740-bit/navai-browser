@@ -107,8 +107,10 @@ export default {
     if (path === '/' || path === '/health' || path === '/api/health') {
       return json(request, {
         service: 'NavAI Browser Live Automation Bridge',
-        version: '1.3.0',
+        version: '1.4.0',
         status: 'ok',
+        toolsCount: 32,
+        offlineQueueSeconds: 60,
         firebase: 'none (0% Firebase)',
         privacy: 'zero-pii-sqlite-hibernation',
         endpoints: {

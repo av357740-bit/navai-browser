@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.WindowManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.widget.Toast
@@ -253,7 +254,22 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val prefs by app.settings.preferencesFlow.collectAsState(initial = latestPrefs)
+            val mcpUiState by mcpSessionManager.uiState.collectAsState()
             latestPrefs = prefs
+
+            LaunchedEffect(
+                mcpUiState.isSessionActive,
+                prefs.keepScreenAwakeDuringAi,
+                prefs.keepScreenAwakeManual
+            ) {
+                val shouldKeepAwake =
+                    (mcpUiState.isSessionActive && prefs.keepScreenAwakeDuringAi) || prefs.keepScreenAwakeManual
+                if (shouldKeepAwake) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
 
             LaunchedEffect(
                 prefs.adBlockEnabled,

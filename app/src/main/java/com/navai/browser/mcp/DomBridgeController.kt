@@ -37,7 +37,7 @@ class DomBridgeController(
     suspend fun ensureBridgeInjected(webView: WebView): Boolean = withContext(Dispatchers.Main) {
         val check = evalJsRaw(
             webView,
-            "(function(){ return Boolean(window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.version === '1.3.0'); })()"
+            "(function(){ return Boolean(window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.version === '1.4.0'); })()"
         )
         if (check == "true") return@withContext true
 
@@ -201,6 +201,34 @@ class DomBridgeController(
         val idArg = if (id.isNullOrBlank()) "null" else JSONObject.quote(id)
         val msgArg = JSONObject.quote(message)
         evalJsRaw(webView, "window.__NAVAI_DOM_BRIDGE__.highlightForHuman($idArg, $msgArg)")
+    }
+
+    suspend fun invokeBridgeTool(
+        webView: WebView,
+        toolName: String,
+        args: JSONObject,
+        timeoutMs: Long = 12_000L
+    ): JSONObject {
+        if (!ensureBridgeInjected(webView)) {
+            return JSONObject().put("ok", false).put("error", "DOM bridge unavailable on this page")
+        }
+        val reqKey = "inv_" + UUID.randomUUID().toString().replace("-", "")
+        val toolArg = JSONObject.quote(toolName)
+        val argsArg = JSONObject.quote(args.toString())
+        val keyArg = JSONObject.quote(reqKey)
+
+        val triggerJs = """
+            (function() {
+              window.__navaiAsync = window.__navaiAsync || {};
+              Promise.resolve(window.__NAVAI_DOM_BRIDGE__.invoke($toolArg, JSON.parse($argsArg)))
+                .then(function(res) { window.__navaiAsync[$keyArg] = JSON.stringify(res || { ok: true }); })
+                .catch(function(err) { window.__navaiAsync[$keyArg] = JSON.stringify({ ok: false, error: String(err) }); });
+              return "started";
+            })();
+        """.trimIndent()
+
+        evalJsRaw(webView, triggerJs)
+        return pollAsyncResult(webView, reqKey, timeoutMs.coerceIn(2500L, 18_000L), "Timed out running $toolName")
     }
 
     suspend fun clearAllHighlights(webView: WebView?) {

@@ -215,6 +215,7 @@ class TabManager(
     private val webViews = LinkedHashMap<String, WebView>()
     private val webClients = LinkedHashMap<String, NavWebViewClient>()
     private val hibernatedStateBundles = ConcurrentHashMap<String, Bundle>()
+    private val pendingLoadUrls = ConcurrentHashMap<String, String>()
     private val lastTappedHrefs = ConcurrentHashMap<String, Pair<String, Long>>()
     private val warmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val globalRequestInterceptors = mutableListOf<NetworkRequestInterceptor>()
@@ -342,29 +343,86 @@ class TabManager(
         groupName: String? = null,
         selectImmediately: Boolean = true
     ): BrowserTab {
+        val isHome = UrlUtils.isHomeUrl(url)
+        val finalUrl = if (isHome) {
+            BrandConfig.HOME_URI
+        } else {
+            val unwrapped = UrlUtils.unwrapSearchRedirectUrl(url)
+            UrlUtils.upgradeToHttpsIfEnabled(unwrapped, alwaysUseHttpsProvider())
+        }
         val previousActiveId = _state.value.activeTabId
         val (nextState, created) = TabStateReducer.createTab(
             state = _state.value,
-            url = url,
+            url = finalUrl,
             isIncognito = isIncognito,
             isDesktopMode = isDesktopMode,
             parentTabId = parentTabId,
             groupName = groupName
         )
+        val updatedTabs = nextState.tabs.map {
+            if (it.id == created.id && !isHome) {
+                it.copy(
+                    title = UrlUtils.extractDisplayHost(finalUrl),
+                    isLoading = selectImmediately,
+                    progress = if (selectImmediately) 12 else 0
+                )
+            } else it
+        }
         _state.value = if (selectImmediately || previousActiveId == null) {
-            nextState
+            nextState.copy(tabs = updatedTabs)
         } else {
-            nextState.copy(activeTabId = previousActiveId)
+            nextState.copy(tabs = updatedTabs, activeTabId = previousActiveId)
         }
         if (selectImmediately) {
             _activePageZoom.value = pageZooms[created.id] ?: defaultTextZoomProvider()
         }
         hibernationManager.markTabTouched(created.id)
-        if (!UrlUtils.isHomeUrl(url)) {
-            getOrCreateWebView(created).loadUrl(url)
-            hibernateIdleTabs(reason = "Enforced active WebView RAM cap")
+        if (!isHome) {
+            if (selectImmediately) {
+                pendingLoadUrls.remove(created.id)
+                val wv = getOrCreateWebView(created)
+                wv.onResume()
+                wv.resumeTimers()
+                wv.loadUrl(finalUrl)
+                hibernateIdleTabs(reason = "Enforced active WebView RAM cap")
+            } else {
+                // Keep foreground page 100% blazing fast; queue background/group tab URL so tapping it
+                // loads immediately without ever stalling on a detached white WebView or triggering RAM thrash!
+                pendingLoadUrls[created.id] = finalUrl
+            }
         }
         return created
+    }
+
+    /**
+     * Quetta-style "Open in new tab in group": groups the active tab + new tab together cleanly
+     * so the bottom tab-group strip immediately shows both tabs with zero blank screen.
+     */
+    fun openLinkInCurrentGroup(
+        url: String,
+        isDesktopMode: Boolean = false,
+        selectImmediately: Boolean = false
+    ): BrowserTab {
+        val active = _state.value.activeTab
+        val existingGroup = active?.groupName?.takeIf { it.isNotBlank() }
+        val groupLabel = existingGroup
+            ?: active?.let {
+                if (!UrlUtils.isHomeUrl(it.url)) UrlUtils.extractDisplayHost(it.url) else null
+            }?.takeIf { it.isNotBlank() }
+            ?: "Group ${_state.value.tabGroups.size + 1}"
+
+        if (active != null && active.groupName.isNullOrBlank() && !active.isIncognito) {
+            assignTabsToGroup(setOf(active.id), groupLabel)
+        }
+
+        return createNewTab(
+            url = url,
+            isIncognito = false,
+            isDesktopMode = isDesktopMode,
+            parentTabId = active?.id,
+            groupName = groupLabel,
+            selectImmediately = selectImmediately
+        )
     }
 
     fun assignTabsToGroup(tabIds: Set<String>, groupName: String?) {
@@ -436,20 +494,39 @@ class TabManager(
         hibernationManager.markTabTouched(tabId)
         val restored = hibernationManager.consumeHibernatedSnapshot(tabId)
         val savedBundle = hibernatedStateBundles.remove(tabId)
+        val queuedUrl = pendingLoadUrls.remove(tabId)
         val tab = _state.value.tabs.firstOrNull { it.id == tabId }
-        if (restored != null && tab != null && !UrlUtils.isHomeUrl(restored.url)) {
+
+        if (tab != null && !queuedUrl.isNullOrBlank() && !UrlUtils.isHomeUrl(queuedUrl)) {
+            val wv = getOrCreateWebView(tab)
+            wv.onResume()
+            wv.resumeTimers()
+            updateTab(tabId) { it.copy(url = queuedUrl, isLoading = true, progress = 12) }
+            wv.loadUrl(queuedUrl)
+        } else if (restored != null && tab != null && !UrlUtils.isHomeUrl(restored.url)) {
             val wv = getOrCreateWebView(tab)
             wv.onResume()
             wv.resumeTimers()
             val restoredFromBundle = savedBundle != null && runCatching {
                 wv.restoreState(savedBundle) != null
             }.getOrDefault(false)
-            if (!restoredFromBundle) {
+            if (!restoredFromBundle || wv.url.isNullOrBlank() || wv.url == "about:blank") {
                 wv.loadUrl(restored.url)
             }
             if (restored.scrollY > 0) {
                 wv.postDelayed({ runCatching { wv.scrollTo(0, restored.scrollY) } }, 450L)
             }
+        } else if (tab != null && !UrlUtils.isHomeUrl(tab.url)) {
+            val wv = getOrCreateWebView(tab)
+            wv.onResume()
+            wv.resumeTimers()
+            val liveUrl = wv.url.orEmpty()
+            if ((liveUrl.isBlank() || liveUrl == "about:blank") && !tab.isLoading) {
+                updateTab(tabId) { it.copy(isLoading = true, progress = 12) }
+                wv.loadUrl(tab.url)
+            }
+            wv.requestLayout()
+            wv.invalidate()
         } else {
             webViews[tabId]?.let { existing ->
                 existing.onResume()
@@ -515,6 +592,7 @@ class TabManager(
         }
         destroyWebView(tabId)
         pageZooms.remove(tabId)
+        pendingLoadUrls.remove(tabId)
         hibernatedStateBundles.remove(tabId)
         hibernationManager.onTabClosed(tabId)
         _state.value = nextState
@@ -539,6 +617,7 @@ class TabManager(
         idsToDestroy.forEach {
             destroyWebView(it)
             pageZooms.remove(it)
+            pendingLoadUrls.remove(it)
             hibernatedStateBundles.remove(it)
             hibernationManager.onTabClosed(it)
         }
@@ -557,6 +636,7 @@ class TabManager(
 
     fun loadUrlInTab(tabId: String, url: String) {
         val tab = _state.value.tabs.firstOrNull { it.id == tabId } ?: return
+        pendingLoadUrls.remove(tabId)
         if (UrlUtils.isHomeUrl(url)) {
             updateTab(tabId) {
                 it.copy(
@@ -582,6 +662,8 @@ class TabManager(
             )
         }
         val wv = getOrCreateWebView(tab)
+        wv.onResume()
+        wv.resumeTimers()
         hibernationManager.markTabTouched(tabId)
         hibernateIdleTabs()
         wv.loadUrl(finalUrl)
@@ -1026,6 +1108,7 @@ class TabManager(
         _pendingSslError.value = null
         _pendingContextMenu.value = null
         lastTappedHrefs.clear()
+        pendingLoadUrls.clear()
         hibernatedStateBundles.clear()
         val allIds = webViews.keys.toList()
         allIds.forEach { destroyWebView(it) }

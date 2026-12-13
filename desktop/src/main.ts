@@ -2,9 +2,11 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  dialog,
   ipcMain,
   Menu,
   Notification,
+  powerSaveBlocker,
   session,
   shell,
   WebContentsView
@@ -111,6 +113,8 @@ interface StoredConfig {
   alwaysUseHttps: boolean;
   stopAppRedirects: boolean;
   saveHistoryEnabled: boolean;
+  keepScreenAwakeDuringAi: boolean;
+  keepScreenAwakeManual: boolean;
   blockedAdsCount: number;
   defaultConnectorId: string;
   connectors: SavedConnector[];
@@ -194,9 +198,14 @@ let bridgeTestMessage = '';
 let liveActionMessage = '';
 let humanPause: { reason: string; message: string; fieldId?: string } | null = null;
 let dailyQuotaUsed = 0;
-let dailyQuotaLimit = 400;
+let dailyQuotaLimit = 600;
 let wsClient: WebSocket | null = null;
 let heartbeatTimer: NodeJS.Timeout | null = null;
+let reconnectTimer: NodeJS.Timeout | null = null;
+let reconnectAttempt = 0;
+let userStoppedBridge = true;
+let activeBridgeOrigin = '';
+let powerBlockerId: number | null = null;
 let pendingHumanResumeResolve: ((resumed: boolean) => void) | null = null;
 
 function configPath(): string {
@@ -218,6 +227,8 @@ function loadConfig(): StoredConfig {
           alwaysUseHttps: parsed.alwaysUseHttps !== false,
           stopAppRedirects: parsed.stopAppRedirects !== false,
           saveHistoryEnabled: parsed.saveHistoryEnabled !== false,
+          keepScreenAwakeDuringAi: parsed.keepScreenAwakeDuringAi !== false,
+          keepScreenAwakeManual: Boolean(parsed.keepScreenAwakeManual),
           blockedAdsCount: Number(parsed.blockedAdsCount || 0),
           defaultConnectorId: parsed.defaultConnectorId || '',
           connectors: Array.isArray(parsed.connectors) ? parsed.connectors : [],
@@ -245,6 +256,8 @@ function loadConfig(): StoredConfig {
     alwaysUseHttps: true,
     stopAppRedirects: true,
     saveHistoryEnabled: true,
+    keepScreenAwakeDuringAi: true,
+    keepScreenAwakeManual: false,
     blockedAdsCount: 0,
     defaultConnectorId: '',
     connectors: [],
@@ -454,19 +467,137 @@ function isSafeGovtHost(host: string): boolean {
   return h.endsWith('.gov.in') || h.endsWith('.nic.in') || h.endsWith('.ac.in');
 }
 
-function isAdHost(host: string): boolean {
-  const h = host.toLowerCase();
-  return AD_BLOCK_HOSTS.some((bad) => h === bad || h.endsWith(`.${bad}`));
+let cachedAdHostSet: Set<string> | null = null;
+let cachedCosmeticCss: string | null = null;
+
+function getDesktopAdHostSet(): Set<string> {
+  if (cachedAdHostSet) return cachedAdHostSet;
+  const set = new Set<string>(AD_BLOCK_HOSTS);
+  const candidates = [
+    path.join(__dirname, 'assets', 'adblock', 'blocklist_hosts.txt'),
+    path.resolve(__dirname, '..', '..', 'app', 'src', 'main', 'assets', 'adblock', 'blocklist_hosts.txt')
+  ];
+  for (const file of candidates) {
+    if (fs.existsSync(file)) {
+      try {
+        const raw = fs.readFileSync(file, 'utf8');
+        for (const line of raw.split(/\r?\n/)) {
+          const t = line.trim().toLowerCase();
+          if (!t || t.startsWith('#') || t.startsWith('!')) continue;
+          const parts = t.split(/\s+/);
+          const host = (parts.length >= 2 && (parts[0] === '0.0.0.0' || parts[0] === '127.0.0.1') ? parts[1] : parts[0]).replace(/^www\./, '');
+          if (host && host.includes('.') && !isSafeGovtHost(host)) {
+            set.add(host);
+          }
+        }
+        break;
+      } catch {
+        // fallback to built-in list
+      }
+    }
+  }
+  cachedAdHostSet = set;
+  return set;
 }
 
-function hasAiBannerVisible(): boolean {
+function getDesktopCosmeticCss(): string {
+  if (cachedCosmeticCss !== null) return cachedCosmeticCss;
+  const candidates = [
+    path.join(__dirname, 'assets', 'adblock', 'cosmetic_rules.css'),
+    path.resolve(__dirname, '..', '..', 'app', 'src', 'main', 'assets', 'adblock', 'cosmetic_rules.css')
+  ];
+  for (const file of candidates) {
+    if (fs.existsSync(file)) {
+      try {
+        cachedCosmeticCss = fs.readFileSync(file, 'utf8');
+        return cachedCosmeticCss;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  cachedCosmeticCss = '';
+  return cachedCosmeticCss;
+}
+
+function isAdHost(host: string): boolean {
+  const clean = host.toLowerCase().replace(/^www\./, '');
+  const set = getDesktopAdHostSet();
+  if (set.has(clean)) return true;
+  let dot = clean.indexOf('.');
+  while (dot !== -1 && dot + 1 < clean.length) {
+    if (set.has(clean.slice(dot + 1))) return true;
+    dot = clean.indexOf('.', dot + 1);
+  }
+  return false;
+}
+
+function isStrictAdUrl(rawUrl: string, reqHost: string): boolean {
+  const lower = rawUrl.toLowerCase();
+  const h = reqHost.toLowerCase().replace(/^www\./, '');
+  if (h === 'youtube.com' || h.endsWith('.youtube.com') || h === 'youtu.be') {
+    if (
+      lower.includes('/pagead/') ||
+      lower.includes('/api/stats/ads') ||
+      lower.includes('/api/stats/atr') ||
+      lower.includes('/ptracking') ||
+      lower.includes('/get_midroll_info') ||
+      lower.includes('/youtubei/v1/player/ad_break') ||
+      lower.includes('/youtubei/v1/log_event') ||
+      lower.includes('/pcs/activeview') ||
+      lower.includes('adunit=')
+    ) {
+      return true;
+    }
+  }
+  if (h === 'googlevideo.com' || h.endsWith('.googlevideo.com')) {
+    return (
+      lower.includes('&oad=') ||
+      lower.includes('?oad=') ||
+      lower.includes('&adformat=') ||
+      lower.includes('?adformat=') ||
+      lower.includes('&ctier=l') ||
+      lower.includes('ad_type=')
+    );
+  }
+  return (
+    lower.includes('/pagead/js/adsbygoogle') ||
+    lower.includes('/pagead/ads?') ||
+    lower.includes('/gampad/ads') ||
+    lower.includes('/adserver/') ||
+    lower.includes('/ads/prebid') ||
+    lower.includes('/popunder.') ||
+    lower.includes('/vast.xml') ||
+    lower.includes('googlesyndication.com/pagead')
+  );
+}
+
+function hasAiFlameVisible(): boolean {
   return bridgeStatus === 'CONNECTED' || bridgeStatus === 'CONNECTING' || bridgeStatus === 'PAUSED_FOR_HUMAN' || Boolean(humanPause);
 }
+
+function syncPowerSaveBlocker(): void {
+  if (!config || !powerSaveBlocker) return;
+  const shouldKeepAwake = (hasAiFlameVisible() && config.keepScreenAwakeDuringAi) || config.keepScreenAwakeManual;
+  if (shouldKeepAwake) {
+    if (powerBlockerId === null || !powerSaveBlocker.isStarted(powerBlockerId)) {
+      powerBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+    }
+  } else if (powerBlockerId !== null) {
+    if (powerSaveBlocker.isStarted(powerBlockerId)) {
+      powerSaveBlocker.stop(powerBlockerId);
+    }
+    powerBlockerId = null;
+  }
+}
+
+let bookmarksBarVisible = false;
 
 function syncViewBounds(): void {
   if (!mainWindow) return;
   const [winW, winH] = mainWindow.getContentSize();
-  const topOffset = 92 + (hasAiBannerVisible() ? 38 : 0) + (findBarVisible ? 38 : 0);
+  const topOffset = 88 + (bookmarksBarVisible ? 32 : 0) + (findBarVisible ? 38 : 0);
+  const bottomOffset = hasAiFlameVisible() ? 38 : 0;
   const activeTab = tabs.find((t) => t.id === activeTabId);
   const showActiveWeb = Boolean(activeTab && activeTab.url !== HOME_URL && !isOverlayOpen);
 
@@ -478,22 +609,28 @@ function syncViewBounds(): void {
         x: 0,
         y: topOffset,
         width: Math.max(320, winW),
-        height: Math.max(180, winH - topOffset)
+        height: Math.max(180, winH - topOffset - bottomOffset)
       });
     }
   }
 }
 
 function serializeState() {
+  const isKeepAwakeActive =
+    Boolean(config) && ((hasAiFlameVisible() && config.keepScreenAwakeDuringAi) || config.keepScreenAwakeManual);
   return {
-    version: '1.3.0',
+    version: '1.4.0',
     tabs,
     activeTabId,
+    bookmarksBarVisible,
     searchEngineId: config.searchEngineId,
     adBlockEnabled: config.adBlockEnabled,
     alwaysUseHttps: config.alwaysUseHttps,
     stopAppRedirects: config.stopAppRedirects,
     saveHistoryEnabled: config.saveHistoryEnabled,
+    keepScreenAwakeDuringAi: config.keepScreenAwakeDuringAi,
+    keepScreenAwakeManual: config.keepScreenAwakeManual,
+    isKeepAwakeActive,
     blockedAdsCount: config.blockedAdsCount,
     bridgeUrl: config.bridgeUrl,
     deviceId: config.deviceId,
@@ -518,6 +655,7 @@ function serializeState() {
 }
 
 function broadcastState(): void {
+  syncPowerSaveBlocker();
   syncViewBounds();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('navai:state-update', serializeState());
@@ -537,15 +675,87 @@ function loadDomBridgeScript(): string {
   return '';
 }
 
+const YOUTUBE_ADSHIELD_SCRIPT = `(function() {
+  if (window.__NAVAI_YT_ADSHIELD__) return;
+  window.__NAVAI_YT_ADSHIELD__ = true;
+  var stripAds = function(obj) {
+    if (!obj || typeof obj !== 'object') return;
+    if (Array.isArray(obj.adPlacements)) obj.adPlacements = [];
+    if (Array.isArray(obj.playerAds)) obj.playerAds = [];
+    if (Array.isArray(obj.adSlots)) obj.adSlots = [];
+  };
+  try { stripAds(window.ytInitialPlayerResponse); } catch (_) {}
+  if (typeof window.fetch === 'function' && !window.fetch.__navaiWrapped) {
+    var origFetch = window.fetch.bind(window);
+    var wrapped = function(input, init) {
+      var u = typeof input === 'string' ? input : (input && input.url) || '';
+      if (u.indexOf('/youtubei/v1/player') !== -1) {
+        return origFetch(input, init).then(function(resp) {
+          try {
+            return resp.clone().json().then(function(data) {
+              stripAds(data);
+              return new Response(JSON.stringify(data), { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+            }).catch(function() { return resp; });
+          } catch (_) { return resp; }
+        });
+      }
+      return origFetch(input, init);
+    };
+    wrapped.__navaiWrapped = true;
+    window.fetch = wrapped;
+  }
+  var sweep = function() {
+    try {
+      stripAds(window.ytInitialPlayerResponse);
+      document.querySelectorAll('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[id^="skip-button"]').forEach(function(b) { try { b.click(); } catch (_) {} });
+      var p = document.querySelector('.html5-video-player');
+      if (p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting'))) {
+        var v = p.querySelector('video');
+        if (v) {
+          v.muted = true;
+          if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.1) v.currentTime = v.duration;
+          v.playbackRate = 16;
+        }
+      }
+      document.querySelectorAll('ytd-enforcement-message-view-model').forEach(function(el) {
+        (el.closest('tp-yt-paper-dialog') || el).remove();
+        var v = document.querySelector('video');
+        if (v && v.paused) { try { v.play(); } catch (_) {} }
+      });
+    } catch (_) {}
+  };
+  sweep();
+  var last = 0;
+  new MutationObserver(function() {
+    var now = Date.now();
+    if (now - last < 180) return;
+    last = now;
+    sweep();
+  }).observe(document.documentElement || document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+})();`;
+
 function applyCosmeticRulesToWebContents(wc: any): void {
   try {
     const currentUrl = String(wc.getURL() || '');
     if (!/^https?:\/\//i.test(currentUrl)) return;
-    const host = new URL(currentUrl).hostname.toLowerCase();
-    const matching = config.cosmeticRules.filter((r) => r.host.toLowerCase() === host);
-    if (matching.length === 0) return;
-    const css = matching.map((r) => `${r.selector} { display: none !important; }`).join('\n');
-    void wc.insertCSS(css).catch(() => undefined);
+    const host = new URL(currentUrl).hostname.toLowerCase().replace(/^www\./, '');
+    if (isSafeGovtHost(host)) return;
+
+    const cssParts: string[] = [];
+    if (config?.adBlockEnabled) {
+      const globalCss = getDesktopCosmeticCss();
+      if (globalCss) cssParts.push(globalCss);
+    }
+    const matching = config.cosmeticRules.filter((r) => r.host.toLowerCase().replace(/^www\./, '') === host);
+    if (matching.length > 0) {
+      cssParts.push(matching.map((r) => `${r.selector} { display: none !important; }`).join('\n'));
+    }
+    if (cssParts.length > 0) {
+      void wc.insertCSS(cssParts.join('\n')).catch(() => undefined);
+    }
+    if (config?.adBlockEnabled && (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be')) {
+      void wc.executeJavaScript(YOUTUBE_ADSHIELD_SCRIPT).catch(() => undefined);
+    }
   } catch {
     // ignore invalid URL
   }
@@ -567,7 +777,7 @@ function attachAdBlockToSession(targetSession: any): void {
           callback({});
           return;
         }
-        if (isAdHost(reqHost)) {
+        if (isStrictAdUrl(details.url, reqHost) || isAdHost(reqHost)) {
           config.blockedAdsCount += 1;
           callback({ cancel: true });
           return;
@@ -634,6 +844,124 @@ function buildLoadErrorHtml(failedUrl: string, errorCode: number, errorDescripti
   </div></body></html>`;
 }
 
+const closedTabsStack: Array<{ url: string; title: string }> = [];
+
+function switchTabByDelta(delta: number): void {
+  if (tabs.length <= 1) return;
+  const idx = tabs.findIndex((t) => t.id === activeTabId);
+  const nextIdx = (((idx >= 0 ? idx : 0) + delta) % tabs.length + tabs.length) % tabs.length;
+  selectTab(tabs[nextIdx].id);
+}
+
+function switchTabByIndex(indexOneBased: number): void {
+  if (tabs.length === 0) return;
+  const target = indexOneBased === 9 ? tabs[tabs.length - 1] : tabs[indexOneBased - 1];
+  if (target) selectTab(target.id);
+}
+
+function reopenLastClosedTab(): boolean {
+  const last = closedTabsStack.pop();
+  if (!last) return false;
+  createTab({ url: last.url, isIncognito: false });
+  return true;
+}
+
+function toggleBookmarksBarVisibility(): boolean {
+  bookmarksBarVisible = !bookmarksBarVisible;
+  syncViewBounds();
+  broadcastState();
+  return bookmarksBarVisible;
+}
+
+function attachBrowserShortcutsToWebContents(wc: WebContentsView['webContents']): void {
+  wc.on('before-input-event', (event: { preventDefault?: () => void }, input: { type?: string; key?: string; control?: boolean; meta?: boolean; shift?: boolean; alt?: boolean }) => {
+    if (input.type !== 'keyDown') return;
+    const mod = Boolean(input.control || input.meta);
+    const shift = Boolean(input.shift);
+    const alt = Boolean(input.alt);
+    const key = String(input.key || '');
+    const lower = key.toLowerCase();
+
+    if (mod && !shift && lower === 't') {
+      event.preventDefault?.();
+      createTab({ isIncognito: false });
+    } else if (mod && shift && lower === 't') {
+      event.preventDefault?.();
+      reopenLastClosedTab();
+    } else if (mod && shift && lower === 'n') {
+      event.preventDefault?.();
+      createTab({ isIncognito: true });
+    } else if ((mod && !shift && lower === 'w') || (mod && key === 'F4')) {
+      event.preventDefault?.();
+      closeTab(activeTabId);
+    } else if (mod && shift && lower === 'b') {
+      event.preventDefault?.();
+      toggleBookmarksBarVisibility();
+    } else if (mod && !shift && lower === 'r') {
+      event.preventDefault?.();
+      wc.reload();
+    } else if (mod && shift && lower === 'r') {
+      event.preventDefault?.();
+      wc.reloadIgnoringCache?.();
+    } else if (key === 'F5') {
+      event.preventDefault?.();
+      wc.reload();
+    } else if (mod && key === 'Tab') {
+      event.preventDefault?.();
+      switchTabByDelta(shift ? -1 : 1);
+    } else if (mod && !shift && /^[1-9]$/.test(key)) {
+      event.preventDefault?.();
+      switchTabByIndex(Number(key));
+    } else if (alt && key === 'ArrowLeft') {
+      event.preventDefault?.();
+      if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+    } else if (alt && key === 'ArrowRight') {
+      event.preventDefault?.();
+      if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
+    } else if (alt && key === 'Home') {
+      event.preventDefault?.();
+      navigateActiveTab(HOME_URL);
+    } else if (mod && !shift && lower === 'd') {
+      event.preventDefault?.();
+      mainWindow?.webContents.send('navai:shortcut', 'toggle-bookmark');
+    } else if ((mod && !shift && lower === 'l') || (alt && lower === 'd')) {
+      event.preventDefault?.();
+      mainWindow?.webContents.focus();
+      mainWindow?.webContents.send('navai:shortcut', 'focus-omnibox');
+    } else if (mod && !shift && lower === 'f') {
+      event.preventDefault?.();
+      mainWindow?.webContents.focus();
+      mainWindow?.webContents.send('navai:shortcut', 'open-find');
+    } else if (mod && !shift && lower === 'h') {
+      event.preventDefault?.();
+      mainWindow?.webContents.send('navai:shortcut', 'open-history');
+    } else if (mod && !shift && lower === 'j') {
+      event.preventDefault?.();
+      mainWindow?.webContents.send('navai:shortcut', 'open-downloads');
+    } else if (mod && shift && lower === 'o') {
+      event.preventDefault?.();
+      mainWindow?.webContents.send('navai:shortcut', 'open-bookmarks');
+    } else if (mod && !shift && key === ',') {
+      event.preventDefault?.();
+      mainWindow?.webContents.send('navai:shortcut', 'open-settings');
+    } else if (mod && shift && (key === 'Delete' || key === 'Backspace')) {
+      event.preventDefault?.();
+      mainWindow?.webContents.send('navai:shortcut', 'open-clear-data');
+    } else if (mod && (key === '+' || key === '=')) {
+      event.preventDefault?.();
+      const next = Math.min(2, Math.round((Number(wc.getZoomFactor?.() || 1) + 0.1) * 10) / 10);
+      wc.setZoomFactor?.(next);
+    } else if (mod && key === '-') {
+      event.preventDefault?.();
+      const next = Math.max(0.5, Math.round((Number(wc.getZoomFactor?.() || 1) - 0.1) * 10) / 10);
+      wc.setZoomFactor?.(next);
+    } else if (mod && key === '0') {
+      event.preventDefault?.();
+      wc.setZoomFactor?.(1);
+    }
+  });
+}
+
 function createTab(opts: { url?: string; isIncognito?: boolean } = {}): DesktopTab {
   const id = 'tab_' + crypto.randomBytes(4).toString('hex');
   const isIncognito = Boolean(opts.isIncognito);
@@ -641,7 +969,7 @@ function createTab(opts: { url?: string; isIncognito?: boolean } = {}): DesktopT
 
   const tab: DesktopTab = {
     id,
-    title: isIncognito ? 'Private Tab' : targetUrl === HOME_URL ? 'NavAI Start' : targetUrl,
+    title: isIncognito ? 'Private Tab' : targetUrl === HOME_URL ? 'New Tab' : targetUrl,
     url: targetUrl,
     isIncognito,
     isLoading: targetUrl !== HOME_URL,
@@ -665,6 +993,7 @@ function createTab(opts: { url?: string; isIncognito?: boolean } = {}): DesktopT
   });
 
   const wc = view.webContents;
+  attachBrowserShortcutsToWebContents(wc);
   const syncFromWc = () => {
     const currentUrl = wc.getURL();
     if (currentUrl && !currentUrl.startsWith('about:blank') && !currentUrl.startsWith('data:text/html')) {
@@ -878,6 +1207,12 @@ function closeTab(tabId: string): void {
   const idx = tabs.findIndex((t) => t.id === tabId);
   if (idx < 0) return;
 
+  const closing = tabs[idx];
+  if (closing && !closing.isIncognito && /^https?:\/\//i.test(closing.url)) {
+    closedTabsStack.push({ url: closing.url, title: closing.title || closing.url });
+    if (closedTabsStack.length > 20) closedTabsStack.shift();
+  }
+
   const view = tabViews.get(tabId);
   if (view && mainWindow) {
     mainWindow.contentView.removeChildView(view);
@@ -902,7 +1237,7 @@ function navigateActiveTab(input: string): void {
   const resolved = resolveUserNavigation(input, config.searchEngineId);
   tab.url = resolved;
   if (resolved === HOME_URL) {
-    tab.title = tab.isIncognito ? 'Private Tab' : 'NavAI Start';
+    tab.title = tab.isIncognito ? 'Private Tab' : 'New Tab';
     tab.isLoading = false;
     broadcastState();
     return;
@@ -925,9 +1260,16 @@ function formatBridgeReachabilityError(err: unknown): string {
 }
 
 function closeBridgeSocket(sendRevoke: boolean): void {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
+  }
+  if (sendRevoke) {
+    userStoppedBridge = true;
   }
   const sock = wsClient;
   wsClient = null;
@@ -947,6 +1289,21 @@ function closeBridgeSocket(sendRevoke: boolean): void {
   }
 }
 
+function scheduleBridgeReconnect(): void {
+  if (userStoppedBridge || !activeBridgeOrigin) return;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  const backoff = Math.min(15_000, 1000 * Math.pow(2, Math.min(reconnectAttempt, 4)));
+  reconnectAttempt += 1;
+  bridgeStatus = 'CONNECTING';
+  liveActionMessage = 'Reconnecting to Live AI Bridge...';
+  broadcastState();
+  reconnectTimer = setTimeout(() => {
+    if (!userStoppedBridge && activeBridgeOrigin) {
+      openBridgeWebSocket(activeBridgeOrigin);
+    }
+  }, backoff);
+}
+
 async function syncConnectorsFromBridge(origin: string): Promise<void> {
   const res = await fetch(`${origin}/api/device/connectors/list`, {
     headers: {
@@ -962,7 +1319,7 @@ async function syncConnectorsFromBridge(origin: string): Promise<void> {
     connectors?: Partial<SavedConnector>[];
   };
   dailyQuotaUsed = Number(data.dailyQuota?.used || 0);
-  dailyQuotaLimit = Number(data.dailyQuota?.limit || 400);
+  dailyQuotaLimit = Number(data.dailyQuota?.limit || 600);
   if (Array.isArray(data.connectors)) {
     const existingById = new Map(config.connectors.map((c) => [c.id, c]));
     config.connectors = data.connectors
@@ -985,15 +1342,18 @@ async function syncConnectorsFromBridge(origin: string): Promise<void> {
 
 function openBridgeWebSocket(origin: string): void {
   closeBridgeSocket(false);
+  userStoppedBridge = false;
+  activeBridgeOrigin = origin;
   const wsOrigin = origin.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
   const wsUrl = `${wsOrigin}/ws/device?deviceId=${encodeURIComponent(config.deviceId)}&secret=${encodeURIComponent(config.deviceSecret)}`;
   const sock = new WebSocket(wsUrl);
   wsClient = sock;
 
   sock.on('open', () => {
+    reconnectAttempt = 0;
     bridgeStatus = 'CONNECTED';
     bridgeReachable = true;
-    liveActionMessage = 'Live PC Browser Bridge ready';
+    liveActionMessage = 'Ready for AI commands';
     broadcastState();
     heartbeatTimer = setInterval(() => {
       if (sock.readyState === WebSocket.OPEN) {
@@ -1019,6 +1379,7 @@ function openBridgeWebSocket(origin: string): void {
     }
 
     if (msg.type === 'revoked') {
+      userStoppedBridge = true;
       closeBridgeSocket(false);
       bridgeStatus = 'DISCONNECTED';
       liveActionMessage = 'Bridge session stopped.';
@@ -1048,15 +1409,24 @@ function openBridgeWebSocket(origin: string): void {
   });
 
   sock.on('error', (err: Error) => {
-    closeBridgeSocket(false);
-    bridgeStatus = 'ERROR';
-    bridgeReachable = false;
     bridgeTestMessage = formatBridgeReachabilityError(err);
-    broadcastState();
+    if (!userStoppedBridge) {
+      scheduleBridgeReconnect();
+    } else {
+      bridgeStatus = 'ERROR';
+      bridgeReachable = false;
+      broadcastState();
+    }
   });
 
   sock.on('close', () => {
-    if (bridgeStatus === 'CONNECTED') {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    if (!userStoppedBridge) {
+      scheduleBridgeReconnect();
+    } else if (bridgeStatus !== 'DISCONNECTED') {
       bridgeStatus = 'DISCONNECTED';
       broadcastState();
     }
@@ -1095,28 +1465,76 @@ async function pauseForHumanReview(reason: string, message: string, fieldId?: st
   return resumed;
 }
 
+const LEGACY_TO_V14_TOOL: Record<string, string> = {
+  browser_get_screen_state: 'navai_inspect_screen',
+  browser_get_active_tab: 'navai_inspect_screen',
+  browser_get_form_snapshot: 'navai_inspect_screen',
+  browser_open_url: 'navai_open_url',
+  browser_fill_page_batch: 'navai_fill_form_steps',
+  browser_fill_fields: 'navai_fill_form_steps',
+  browser_select_dropdown: 'navai_select_option',
+  browser_click_element: 'navai_click_target',
+  browser_execute_page_workflow: 'navai_execute_step_plan',
+  browser_scroll_and_read: 'navai_scroll_page',
+  browser_wait_for_page_load: 'navai_wait_for_condition',
+  browser_request_human_permission: 'navai_request_human_step',
+  browser_wait_for_human_step: 'navai_request_human_step'
+};
+
+function describeLiveAction(tool: string, args: Record<string, unknown>): string {
+  switch (tool) {
+    case 'navai_inspect_screen': return 'Inspecting page elements';
+    case 'navai_read_viewport': return 'Reading visible screen text';
+    case 'navai_read_full_page': return 'Reading full page content';
+    case 'navai_extract_table': return 'Extracting table rows';
+    case 'navai_extract_cards': return 'Scanning product and result cards';
+    case 'navai_extract_links_and_media': return 'Collecting links and media';
+    case 'navai_read_pdf_or_canvas': return 'Reading PDF and canvas labels';
+    case 'navai_get_page_diff': return 'Checking page updates';
+    case 'navai_scroll_page': return `Scrolling ${String(args.direction || 'down')}`;
+    case 'navai_scroll_to_element': return 'Scrolling element into view';
+    case 'navai_click_target': return `Clicking ${String(args.textMatch || args.label || 'target')}`;
+    case 'navai_type_text': return 'Typing into field';
+    case 'navai_fill_form_steps': return 'Filling form fields step-by-step';
+    case 'navai_select_option': return `Selecting ${String(args.valueOrLabel || args.option || 'option')}`;
+    case 'navai_set_date_or_slider': return 'Setting date or slider';
+    case 'navai_press_key': return `Pressing ${String(args.key || 'key')}`;
+    case 'navai_wait_for_condition': return 'Waiting for page update';
+    case 'navai_control_media': return `Media: ${String(args.action || 'status')}`;
+    case 'navai_find_in_page': return `Finding "${String(args.query || '')}"`;
+    case 'navai_execute_step_plan': return 'Running multi-step page actions';
+    default: return 'Working on active page';
+  }
+}
+
 async function executeToolOnActiveTab(
   rawTool: string,
   args: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
-  const tool =
-    rawTool === 'browser_get_active_tab' || rawTool === 'browser_get_form_snapshot'
-      ? 'browser_get_screen_state'
-      : rawTool === 'browser_fill_fields'
-        ? 'browser_fill_page_batch'
-        : rawTool === 'browser_wait_for_human_step'
-          ? 'browser_request_human_permission'
-          : rawTool;
+  const tool = LEGACY_TO_V14_TOOL[rawTool] || rawTool;
 
-  if (tool === 'browser_request_human_permission') {
+  if (tool === 'navai_get_bridge_health') {
+    return {
+      ok: true,
+      version: '1.4.0',
+      platform: 'desktop',
+      toolsCount: 32,
+      bridgeConnected: bridgeStatus === 'CONNECTED',
+      bridgeStatus,
+      keepScreenAwakeActive: powerBlockerId !== null,
+      openTabsCount: tabs.filter((t) => !t.isIncognito).length
+    };
+  }
+
+  if (tool === 'navai_request_human_step') {
     const reason = String(args.reason || 'USER_REVIEW');
     const message = String(args.message || 'Please complete this manual step and click Resume.');
-    const resumed = await pauseForHumanReview(reason, message, args.fieldId ? String(args.fieldId) : undefined);
+    const resumed = await pauseForHumanReview(reason, message, args.navaiId ? String(args.navaiId) : args.fieldId ? String(args.fieldId) : undefined);
     if (!resumed) return { ok: false, error: 'Stopped by user during manual verification.' };
     return { ok: true, resumed: true };
   }
 
-  if (tool === 'browser_open_url') {
+  if (tool === 'navai_open_url') {
     const url = String(args.url || '').trim();
     if (!/^https:\/\//i.test(url)) {
       return { ok: false, error: 'Only HTTPS URLs are allowed for AI navigation.' };
@@ -1124,46 +1542,86 @@ async function executeToolOnActiveTab(
     if (isSensitiveUrl(url)) {
       return { ok: false, error: 'Privacy Guard blocked navigation to sensitive domain.' };
     }
+    liveActionMessage = `Opening ${new URL(url).hostname}`;
+    broadcastState();
     navigateActiveTab(url);
-    return { ok: true, url };
+    await new Promise((r) => setTimeout(r, Math.min(4000, Math.max(800, Number(args.waitTimeoutMs || 1500)))));
+    const active = tabs.find((t) => t.id === activeTabId);
+    return { ok: true, url: active?.url || url, title: active?.title || url };
+  }
+
+  if (tool === 'navai_browser_back_forward') {
+    const dir = String(args.direction || 'back').toLowerCase();
+    const view = tabViews.get(activeTabId);
+    if (!view) return { ok: false, error: 'No active tab.' };
+    if (dir === 'back' && view.webContents.navigationHistory.canGoBack()) {
+      view.webContents.navigationHistory.goBack();
+    } else if (dir === 'forward' && view.webContents.navigationHistory.canGoForward()) {
+      view.webContents.navigationHistory.goForward();
+    }
+    return { ok: true, direction: dir };
+  }
+
+  if (tool === 'navai_reload_page') {
+    const view = tabViews.get(activeTabId);
+    if (!view) return { ok: false, error: 'No active tab.' };
+    view.webContents.reload();
+    return { ok: true, reloaded: true };
+  }
+
+  if (tool === 'navai_list_tabs') {
+    return {
+      ok: true,
+      activeTabId,
+      tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.isIncognito ? '[private]' : t.url, isIncognito: t.isIncognito }))
+    };
+  }
+
+  if (tool === 'navai_open_tab') {
+    const targetUrl = typeof args.url === 'string' && /^https:\/\//i.test(args.url) ? args.url : HOME_URL;
+    if (targetUrl !== HOME_URL && isSensitiveUrl(targetUrl)) {
+      return { ok: false, error: 'Privacy Guard blocked sensitive domain.' };
+    }
+    const created = createTab({ url: targetUrl, isIncognito: false });
+    return { ok: true, tabId: created.id, url: created.url };
+  }
+
+  if (tool === 'navai_switch_tab') {
+    const target = tabs.find((t) => t.id === String(args.tabId || '') && !t.isIncognito);
+    if (!target) return { ok: false, error: 'Target non-incognito tab not found.' };
+    activeTabId = target.id;
+    broadcastState();
+    return { ok: true, activeTabId };
+  }
+
+  if (tool === 'navai_close_tab') {
+    const idToClose = String(args.tabId || activeTabId);
+    const target = tabs.find((t) => t.id === idToClose && !t.isIncognito);
+    if (!target) return { ok: false, error: 'Tab not found.' };
+    closeTab(target.id);
+    return { ok: true, closedTabId: target.id, activeTabId };
+  }
+
+  if (tool === 'navai_close_duplicate_tabs') {
+    const seenUrls = new Set<string>();
+    const toClose: string[] = [];
+    for (const t of tabs) {
+      if (t.isIncognito || t.url === HOME_URL) continue;
+      if (seenUrls.has(t.url)) toClose.push(t.id);
+      else seenUrls.add(t.url);
+    }
+    for (const id of toClose) closeTab(id);
+    return { ok: true, closedCount: toClose.length, remainingTabs: tabs.length };
   }
 
   if (tool === 'browser_navigate_controls') {
     const action = String(args.action || '').toLowerCase();
-    const view = tabViews.get(activeTabId);
-    if (action === 'list_tabs') {
-      return {
-        ok: true,
-        activeTabId,
-        tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.isIncognito ? '[private]' : t.url, isIncognito: t.isIncognito }))
-      };
-    }
-    if (action === 'new_tab') {
-      const targetUrl = typeof args.url === 'string' && /^https:\/\//i.test(args.url) ? args.url : HOME_URL;
-      const created = createTab({ url: targetUrl, isIncognito: false });
-      return { ok: true, tabId: created.id, url: created.url };
-    }
-    if (action === 'switch_tab' && typeof args.tabId === 'string') {
-      const target = tabs.find((t) => t.id === args.tabId && !t.isIncognito);
-      if (!target) return { ok: false, error: 'Target non-incognito tab not found.' };
-      activeTabId = target.id;
-      broadcastState();
-      return { ok: true, activeTabId };
-    }
-    if (!view) return { ok: false, error: 'No active tab.' };
-    if (action === 'back' && view.webContents.navigationHistory.canGoBack()) {
-      view.webContents.navigationHistory.goBack();
-    } else if (action === 'forward' && view.webContents.navigationHistory.canGoForward()) {
-      view.webContents.navigationHistory.goForward();
-    } else if (action === 'reload') {
-      view.webContents.reload();
-    }
-    return { ok: true, action };
-  }
-
-  if (tool === 'browser_wait_for_page_load') {
-    await new Promise((r) => setTimeout(r, Math.min(5000, Math.max(500, Number(args.timeoutMs || 1200)))));
-    return executeToolOnActiveTab('browser_get_screen_state', {});
+    if (action === 'list_tabs') return executeToolOnActiveTab('navai_list_tabs', {});
+    if (action === 'new_tab') return executeToolOnActiveTab('navai_open_tab', args);
+    if (action === 'switch_tab') return executeToolOnActiveTab('navai_switch_tab', args);
+    if (action === 'back' || action === 'forward') return executeToolOnActiveTab('navai_browser_back_forward', { direction: action });
+    if (action === 'reload') return executeToolOnActiveTab('navai_reload_page', {});
+    return { ok: false, error: `Unsupported navigation action: ${action}` };
   }
 
   const ready = await ensureDomBridgeOnActiveTab();
@@ -1172,110 +1630,76 @@ async function executeToolOnActiveTab(
   }
   const { view } = ready;
 
-  const execDomExpr = async (expr: string): Promise<Record<string, unknown>> => {
-    const rawResult = await view.webContents.executeJavaScript(expr);
-    if (typeof rawResult === 'string') {
-      return JSON.parse(rawResult) as Record<string, unknown>;
-    }
-    return (rawResult as Record<string, unknown>) || { ok: false, error: 'Empty bridge response' };
-  };
+  liveActionMessage = describeLiveAction(tool, args);
+  broadcastState();
 
-  if (tool === 'browser_get_screen_state') {
-    liveActionMessage = 'Reading current webpage structure...';
-    broadcastState();
-    return execDomExpr('window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.getScreenState()');
-  }
+  const rawResult = await view.webContents.executeJavaScript(
+    `window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.invoke(${JSON.stringify(tool)}, ${JSON.stringify(args || {})})`
+  );
+  const res: Record<string, unknown> =
+    typeof rawResult === 'string'
+      ? (JSON.parse(rawResult) as Record<string, unknown>)
+      : ((rawResult as Record<string, unknown>) || { ok: false, error: 'Empty bridge response' });
 
-  if (tool === 'browser_fill_page_batch') {
-    liveActionMessage = 'Filling webpage fields...';
-    broadcastState();
-    const fields = Array.isArray(args.fields) ? args.fields : [];
-    const res = await execDomExpr(
-      `window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.fillPageBatch(${JSON.stringify(fields)}, { highlight: true })`
+  if (res.requiresHumanPause) {
+    const pauseObj = (res.pause as Record<string, unknown>) || {};
+    const resumed = await pauseForHumanReview(
+      String(pauseObj.reason || res.pauseReason || 'USER_REVIEW'),
+      String(pauseObj.message || res.message || 'Please complete this manual step and click Resume AI.'),
+      pauseObj.targetNavaiId ? String(pauseObj.targetNavaiId) : undefined
     );
-    if (res.requiresHumanPause) {
-      const resumed = await pauseForHumanReview(
-        String(res.pauseReason || 'MANUAL_FILE_UPLOAD'),
-        String(res.message || 'Please complete this manual step and click Resume AI.'),
-        res.fieldId ? String(res.fieldId) : undefined
-      );
-      return { ...res, resumedByHuman: resumed };
-    }
-    return res;
+    return { ...res, resumedByHuman: resumed };
   }
+  return res;
+}
 
-  if (tool === 'browser_select_dropdown') {
-    liveActionMessage = 'Selecting dropdown option...';
-    broadcastState();
-    const fieldId = String(args.fieldId || args.id || '');
-    const optionValue = String(args.value || args.option || '');
-    return execDomExpr(
-      `window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.selectDropdown(${JSON.stringify(fieldId)}, ${JSON.stringify(optionValue)})`
-    );
+function resolveWindowIconPath(): string | undefined {
+  const candidates = [
+    path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    path.join(__dirname, 'assets', 'icon.png'),
+    path.resolve(__dirname, '..', 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    path.resolve(__dirname, '..', 'assets', 'icon.png')
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
+function loadMasterPromptMarkdown(): string {
+  const candidates = [
+    path.join(__dirname, 'assets', 'NavAI_Browser_Master_Prompt_and_Checklist.md'),
+    path.resolve(__dirname, '..', 'assets', 'NavAI_Browser_Master_Prompt_and_Checklist.md'),
+    path.resolve(__dirname, '..', '..', 'public', 'NavAI_Browser_Master_Prompt_and_Checklist.md')
+  ];
+  for (const file of candidates) {
+    if (fs.existsSync(file)) return fs.readFileSync(file, 'utf8');
   }
-
-  if (tool === 'browser_click_element') {
-    liveActionMessage = `Clicking ${String(args.label || args.elementId || args.id || 'element')}...`;
-    broadcastState();
-    const elemId = String(args.elementId || args.id || '');
-    const res = await execDomExpr(
-      `window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.clickElement(${JSON.stringify(elemId)})`
-    );
-    if (res.requiresHumanPause) {
-      const resumed = await pauseForHumanReview(
-        String(res.pauseReason || 'FINAL_SUBMIT_CONFIRMATION'),
-        String(res.message || 'Please review all details and click Final Submit manually.'),
-        elemId
-      );
-      return { ...res, resumedByHuman: resumed };
-    }
-    return res;
-  }
-
-  if (tool === 'browser_execute_page_workflow') {
-    liveActionMessage = 'Executing page workflow...';
-    broadcastState();
-    const actions = Array.isArray(args.actions) ? args.actions : [];
-    const res = await execDomExpr(
-      `window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.executePageWorkflow(${JSON.stringify(actions)})`
-    );
-    if (res.requiresHumanPause) {
-      const resumed = await pauseForHumanReview(
-        String(res.pauseReason || 'USER_REVIEW'),
-        String(res.message || 'Manual Human Step required. Complete it and click Resume AI.'),
-        res.fieldId ? String(res.fieldId) : undefined
-      );
-      return { ...res, resumedByHuman: resumed };
-    }
-    return res;
-  }
-
-  if (tool === 'browser_scroll_and_read') {
-    liveActionMessage = 'Scrolling webpage...';
-    broadcastState();
-    const direction = String(args.direction || 'down');
-    const amount = Number(args.amount || 650);
-    return execDomExpr(
-      `window.__NAVAI_DOM_BRIDGE__ && window.__NAVAI_DOM_BRIDGE__.scrollAndRead(${JSON.stringify(direction)}, ${JSON.stringify(amount)})`
-    );
-  }
-
-  return { ok: false, error: `Unknown tool: ${rawTool}` };
+  return '# NavAI Browser v1.4.0 Master Prompt (Zero-PII)\nUse distinct navai_* tools cleanly and always pause via navai_request_human_step before CAPTCHA, OTP, Password, File Upload, Payment, or Final Submit.';
 }
 
 function createWindow(): void {
+  // Official Chrome-style window: completely remove native File/Edit/View/Window/Help menu bar
+  Menu.setApplicationMenu(null);
+
   mainWindow = new BrowserWindow({
-    width: 1380,
-    height: 860,
-    minWidth: 900,
-    minHeight: 620,
-    title: 'NavAI Browser — Desktop Edition v1.3.0',
-    backgroundColor: '#f3fafd',
+    width: 1440,
+    height: 900,
+    minWidth: 960,
+    minHeight: 640,
+    show: false,
+    autoHideMenuBar: true,
+    icon: resolveWindowIconPath(),
+    title: 'NavAI Browser',
+    backgroundColor: '#f8fafc',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false
     }
+  });
+
+  mainWindow.setMenuBarVisibility(false);
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.maximize();
+    mainWindow?.show();
   });
 
   const rendererHtml = path.join(__dirname, 'renderer', 'index.html');
@@ -1284,6 +1708,10 @@ function createWindow(): void {
   mainWindow.on('resize', syncViewBounds);
   mainWindow.on('closed', () => {
     closeBridgeSocket(true);
+    if (powerBlockerId !== null && powerSaveBlocker?.isStarted(powerBlockerId)) {
+      powerSaveBlocker.stop(powerBlockerId);
+      powerBlockerId = null;
+    }
     mainWindow = null;
   });
 
@@ -1499,7 +1927,7 @@ app.whenReady().then(() => {
     broadcastState();
   });
 
-  ipcMain.handle('navai:update-settings', (_e: unknown, payload: Partial<Pick<StoredConfig, 'searchEngineId' | 'adBlockEnabled' | 'alwaysUseHttps' | 'stopAppRedirects' | 'saveHistoryEnabled' | 'bridgeUrl'>>) => {
+  ipcMain.handle('navai:update-settings', (_e: unknown, payload: Partial<Pick<StoredConfig, 'searchEngineId' | 'adBlockEnabled' | 'alwaysUseHttps' | 'stopAppRedirects' | 'saveHistoryEnabled' | 'keepScreenAwakeDuringAi' | 'keepScreenAwakeManual' | 'bridgeUrl'>>) => {
     if (payload.searchEngineId && SEARCH_ENGINES[payload.searchEngineId]) {
       config.searchEngineId = payload.searchEngineId;
     }
@@ -1507,6 +1935,8 @@ app.whenReady().then(() => {
     if (typeof payload.alwaysUseHttps === 'boolean') config.alwaysUseHttps = payload.alwaysUseHttps;
     if (typeof payload.stopAppRedirects === 'boolean') config.stopAppRedirects = payload.stopAppRedirects;
     if (typeof payload.saveHistoryEnabled === 'boolean') config.saveHistoryEnabled = payload.saveHistoryEnabled;
+    if (typeof payload.keepScreenAwakeDuringAi === 'boolean') config.keepScreenAwakeDuringAi = payload.keepScreenAwakeDuringAi;
+    if (typeof payload.keepScreenAwakeManual === 'boolean') config.keepScreenAwakeManual = payload.keepScreenAwakeManual;
     if (typeof payload.bridgeUrl === 'string' && payload.bridgeUrl.trim()) {
       const normalized = normalizeBridgeHttpUrl(payload.bridgeUrl);
       if (isHostAllowedForBridge(normalized)) {
@@ -1516,6 +1946,37 @@ app.whenReady().then(() => {
     saveConfig(config);
     broadcastState();
     return { ok: true };
+  });
+
+  ipcMain.handle('navai:set-zoom-delta', (_e: unknown, delta: number) => {
+    const view = tabViews.get(activeTabId);
+    if (!view) return { zoomPercent: 100 };
+    const current = Number(view.webContents.getZoomFactor?.() || 1);
+    const next = delta === 0 ? 1 : Math.min(2, Math.max(0.5, Math.round((current + delta) * 10) / 10));
+    view.webContents.setZoomFactor?.(next);
+    return { zoomPercent: Math.round(next * 100) };
+  });
+
+  ipcMain.handle('navai:copy-master-prompt', () => {
+    const text = loadMasterPromptMarkdown();
+    clipboard.writeText(text);
+    return { ok: true, message: 'Zero-PII Master Prompt & 371-Task Checklist copied to clipboard.' };
+  });
+
+  ipcMain.handle('navai:download-master-prompt', async () => {
+    const content = loadMasterPromptMarkdown();
+    const res = await dialog.showSaveDialog(mainWindow || undefined, {
+      title: 'Save NavAI Browser Master Prompt & 371-Task Checklist',
+      defaultPath: path.join(app.getPath('downloads'), 'NavAI_Browser_Master_Prompt_and_Checklist.md'),
+      filters: [{ name: 'Markdown Document', extensions: ['md'] }]
+    });
+    if (res.canceled || !res.filePath) return { ok: false, canceled: true };
+    fs.writeFileSync(res.filePath, content, 'utf8');
+    return { ok: true, filePath: res.filePath };
+  });
+
+  ipcMain.handle('navai:exit-app', () => {
+    app.quit();
   });
 
   ipcMain.handle('navai:clear-browsing-data', async (_e: unknown, scope: 'history' | 'cookies' | 'cache' | 'all') => {
@@ -1574,6 +2035,22 @@ app.whenReady().then(() => {
     saveConfig(config);
     broadcastState();
     return config.adBlockEnabled;
+  });
+
+  ipcMain.handle('navai:toggle-bookmarks-bar', () => {
+    return { visible: toggleBookmarksBarVisibility() };
+  });
+
+  ipcMain.handle('navai:reopen-closed-tab', () => {
+    return { ok: reopenLastClosedTab() };
+  });
+
+  ipcMain.handle('navai:switch-tab-delta', (_e: unknown, delta: number) => {
+    switchTabByDelta(Number(delta) || 1);
+  });
+
+  ipcMain.handle('navai:switch-tab-index', (_e: unknown, indexOneBased: number) => {
+    switchTabByIndex(Number(indexOneBased) || 1);
   });
 
   ipcMain.handle('navai:find-in-page', (_e: unknown, payload: { visible: boolean; query?: string; forward?: boolean }) => {

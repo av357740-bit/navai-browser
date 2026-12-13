@@ -6,6 +6,7 @@ export interface BrowserTab {
   title: string;
   isIncognito: boolean;
   isDesktopMode: boolean;
+  groupName?: string;
   historyStack: string[];
   historyIndex: number;
   createdAt: number;
@@ -33,7 +34,7 @@ export function createInitialTabsState(): TabsState {
   const firstTab: BrowserTab = {
     id: 'tab-initial-1',
     url: BRAND_CONFIG.homeUri,
-    title: 'Speed Dial',
+    title: 'New Tab',
     isIncognito: false,
     isDesktopMode: false,
     historyStack: [BRAND_CONFIG.homeUri],
@@ -45,23 +46,31 @@ export function createInitialTabsState(): TabsState {
 
 export function createTab(
   state: TabsState,
-  options: { url?: string; isIncognito?: boolean; isDesktopMode?: boolean } = {}
+  options: {
+    url?: string;
+    isIncognito?: boolean;
+    isDesktopMode?: boolean;
+    groupName?: string;
+    selectImmediately?: boolean;
+  } = {}
 ): { state: TabsState; tab: BrowserTab } {
   const url = options.url ?? BRAND_CONFIG.homeUri;
   const tab: BrowserTab = {
     id: nextTabId(),
     url,
-    title: isHomeUrl(url) ? 'Speed Dial' : extractDisplayHost(url),
+    title: isHomeUrl(url) ? 'New Tab' : extractDisplayHost(url),
     isIncognito: Boolean(options.isIncognito),
     isDesktopMode: Boolean(options.isDesktopMode),
+    groupName: options.isIncognito ? undefined : options.groupName,
     historyStack: [url],
     historyIndex: 0,
     createdAt: Date.now(),
   };
+  const shouldSelect = options.selectImmediately !== false;
   return {
     state: {
       tabs: [...state.tabs, tab],
-      activeTabId: tab.id,
+      activeTabId: shouldSelect ? tab.id : state.activeTabId,
     },
     tab,
   };

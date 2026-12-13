@@ -26,11 +26,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bolt
@@ -673,6 +676,12 @@ fun BrowserScreen(
                     tabManager.hibernationManager.setMaxActiveLimit(limit)
                     tabManager.hibernateIdleTabs(overrideLimit = limit, reason = "User updated active tab RAM limit")
                 },
+                onKeepScreenAwakeDuringAiChange = { enabled ->
+                    scope.launch { settings.setKeepScreenAwakeDuringAi(enabled) }
+                },
+                onKeepScreenAwakeManualChange = { enabled ->
+                    scope.launch { settings.setKeepScreenAwakeManual(enabled) }
+                },
                 onSaveCustomBridgeUrl = { customUrl ->
                     scope.launch { settings.setMcpRelayUrl(customUrl) }
                     Toast.makeText(context, "AI Bridge URL saved", Toast.LENGTH_SHORT).show()
@@ -937,6 +946,13 @@ fun BrowserScreen(
                         activeWebView.visibility = View.VISIBLE
                         activeWebView.onResume()
                         activeWebView.resumeTimers()
+                        val liveUrl = activeWebView.url.orEmpty()
+                        if (!UrlUtils.isHomeUrl(activeTab.url) &&
+                            (liveUrl.isBlank() || liveUrl == "about:blank") &&
+                            !activeTab.isLoading
+                        ) {
+                            tabManager.loadUrlInTab(activeTab.id, activeTab.url)
+                        }
                         activeWebView.requestLayout()
                         activeWebView.invalidate()
                     },
@@ -1034,6 +1050,125 @@ fun BrowserScreen(
             }
         }
 
+        // Quetta-Style Bottom Tab Group Strip (appears when active tab is part of a 2+ tab group)
+        val activeGroupName = activeTab.groupName?.takeIf { it.isNotBlank() && !activeTab.isIncognito }
+        val activeGroupTabs = remember(tabsState.tabs, activeGroupName) {
+            if (activeGroupName == null) emptyList()
+            else tabsState.normalTabs.filter { it.groupName == activeGroupName }
+        }
+        if (activeGroupName != null && activeGroupTabs.size >= 2) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            modifier = Modifier.clickable { showTabSwitcher = true }
+                        ) {
+                            Text(
+                                text = "$activeGroupName (${activeGroupTabs.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            items(activeGroupTabs, key = { it.id }) { groupedTab ->
+                                val isSelected = groupedTab.id == activeTab.id
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                    },
+                                    border = if (isSelected) {
+                                        BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+                                    } else null
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier
+                                            .clickable { tabManager.selectTab(groupedTab.id) }
+                                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                                    ) {
+                                        SiteFavicon(
+                                            url = groupedTab.url,
+                                            label = groupedTab.title,
+                                            size = 16.dp,
+                                            cornerRadius = 4.dp
+                                        )
+                                        Text(
+                                            text = if (UrlUtils.isHomeUrl(groupedTab.url)) {
+                                                "New Tab"
+                                            } else {
+                                                groupedTab.title.ifBlank { UrlUtils.extractDisplayHost(groupedTab.url) }
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.width(78.dp)
+                                        )
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Close tab",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .size(15.dp)
+                                                    .clickable { tabManager.closeTab(groupedTab.id) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                tabManager.createNewTab(
+                                    url = BrandConfig.HOME_URI,
+                                    isIncognito = false,
+                                    isDesktopMode = prefs.defaultDesktopMode,
+                                    parentTabId = activeTab.id,
+                                    groupName = activeGroupName,
+                                    selectImmediately = true
+                                )
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "New tab in group",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (prefs.addressBarAtBottom) {
             addressBarSlot()
         }
@@ -1105,22 +1240,17 @@ fun BrowserScreen(
                         tabManager.dismissContextMenu()
                     }
                 )
-                // 2. Open in new tab in group
+                // 2. Open in new tab in group (Quetta style: keeps current page open & shows bottom tab-group strip!)
                 ContextMenuRow(
                     icon = Icons.Default.Layers,
                     label = "Open in new tab in group",
                     onClick = {
-                        val groupLabel = activeTab.groupName ?: "Group ${tabsState.tabGroups.size + 1}"
-                        if (activeTab.groupName == null && !activeTab.isIncognito) {
-                            tabManager.assignTabsToGroup(setOf(activeTab.id), groupLabel)
-                        }
-                        tabManager.createNewTab(
+                        tabManager.openLinkInCurrentGroup(
                             url = ctxMenu.url,
-                            isIncognito = false,
                             isDesktopMode = prefs.defaultDesktopMode,
-                            parentTabId = activeTab.id,
-                            groupName = groupLabel
+                            selectImmediately = false
                         )
+                        Toast.makeText(context, "Added to tab group below", Toast.LENGTH_SHORT).show()
                         tabManager.dismissContextMenu()
                     }
                 )

@@ -1,11 +1,11 @@
 export const BRAND_CONFIG = {
   appName: 'NavAI Browser',
   applicationId: 'com.navai.browser',
-  versionName: '1.3.0',
-  versionCode: 8,
+  versionName: '1.4.0',
+  versionCode: 9,
   homeUri: 'navai://home',
   downloadSubfolder: 'NavAI',
-  mcpEngineStatus: 'v1.3.0 AI Automation + Custom API + Grok + Desktop & Quetta Cyan UI',
+  mcpEngineStatus: 'v1.4.0 · 32 MCP Tools · Blue-Cyan Flame HUD · Keep Awake Guard',
 } as const;
 
 export type SearchEngineId = 'GOOGLE' | 'DUCKDUCKGO' | 'BRAVE' | 'BING' | 'ECOSIA' | 'YAHOO' | 'YANDEX';

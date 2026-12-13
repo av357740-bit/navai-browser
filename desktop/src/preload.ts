@@ -12,6 +12,7 @@ const navaiDesktopApi = {
   goHome: () => ipcRenderer.invoke('navai:go-home'),
   setSearchEngine: (engineId: string) => ipcRenderer.invoke('navai:set-search-engine', engineId),
   setOverlayMode: (isOverlayOpen: boolean) => ipcRenderer.invoke('navai:set-overlay-mode', isOverlayOpen),
+  setZoomDelta: (delta: number) => ipcRenderer.invoke('navai:set-zoom-delta', delta),
   toggleBookmark: () => ipcRenderer.invoke('navai:toggle-bookmark'),
   deleteBookmark: (id: string) => ipcRenderer.invoke('navai:delete-bookmark', id),
   addSpeedDial: (payload: { title: string; url: string }) => ipcRenderer.invoke('navai:add-speed-dial', payload),
@@ -25,6 +26,10 @@ const navaiDesktopApi = {
   exportBookmarks: () => ipcRenderer.invoke('navai:export-bookmarks'),
   openDownload: (savePath: string) => ipcRenderer.invoke('navai:open-download', savePath),
   toggleAdBlock: () => ipcRenderer.invoke('navai:toggle-adblock'),
+  toggleBookmarksBar: () => ipcRenderer.invoke('navai:toggle-bookmarks-bar'),
+  reopenClosedTab: () => ipcRenderer.invoke('navai:reopen-closed-tab'),
+  switchTabDelta: (delta: number) => ipcRenderer.invoke('navai:switch-tab-delta', delta),
+  switchTabIndex: (indexOneBased: number) => ipcRenderer.invoke('navai:switch-tab-index', indexOneBased),
   findInPage: (payload: { visible: boolean; query?: string; forward?: boolean }) =>
     ipcRenderer.invoke('navai:find-in-page', payload),
   testAndConnectBridge: (customUrl?: string) => ipcRenderer.invoke('navai:test-connect-bridge', customUrl),
@@ -41,13 +46,21 @@ const navaiDesktopApi = {
   testCustomApi: (apiId: string) => ipcRenderer.invoke('navai:test-custom-api', apiId),
   deleteCustomApi: (apiId: string) => ipcRenderer.invoke('navai:delete-custom-api', apiId),
   copyZeroMcpPrompt: () => ipcRenderer.invoke('navai:copy-zero-mcp-prompt'),
+  copyMasterPrompt: () => ipcRenderer.invoke('navai:copy-master-prompt'),
+  downloadMasterPrompt: () => ipcRenderer.invoke('navai:download-master-prompt'),
   runZeroMcpJson: (rawJson: string) => ipcRenderer.invoke('navai:run-zero-mcp-json', rawJson),
   emergencyStop: () => ipcRenderer.invoke('navai:emergency-stop'),
   resumeHumanStep: () => ipcRenderer.invoke('navai:resume-human-step'),
+  exitApp: () => ipcRenderer.invoke('navai:exit-app'),
   onStateUpdate: (callback: (state: unknown) => void) => {
     const listener = (_event: unknown, payload: unknown) => callback(payload);
     ipcRenderer.on('navai:state-update', listener);
     return () => ipcRenderer.removeListener('navai:state-update', listener);
+  },
+  onShortcut: (callback: (action: string) => void) => {
+    const listener = (_event: unknown, action: string) => callback(action);
+    ipcRenderer.on('navai:shortcut', listener);
+    return () => ipcRenderer.removeListener('navai:shortcut', listener);
   }
 };
 

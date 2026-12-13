@@ -110,7 +110,8 @@ import {
   addCosmeticBlockRule,
   splitConnectorsByLiveState,
 } from '../core/aiAutomation';
-import { Copy as CopyIcon, MousePointer2, Share2, ShieldBan } from 'lucide-react';
+import { Copy as CopyIcon, MousePointer2, Share2, ShieldBan, Sun } from 'lucide-react';
+import { GlowingArrowCursor } from './GlowingArrowCursor';
 
 export interface BrowserPrefsState {
   themeMode: AppThemeMode;
@@ -129,6 +130,8 @@ export interface BrowserPrefsState {
   blockScreenshotsInPrivateTabs?: boolean;
   autoClearOnExitEnabled?: boolean;
   maxActiveTabs?: number;
+  keepScreenAwakeDuringAi?: boolean;
+  keepScreenAwakeManual?: boolean;
 }
 
 const POPULAR_MOBILE_QUICK_PINS = [
@@ -151,12 +154,12 @@ interface InteractiveBrowserProps {
   savedPages: SavedOfflinePage[];
   toastMessage: string | null;
   onNavigate: (rawInput: string) => void;
-  onOpenUrlInNewTab?: (rawInput: string, incognito: boolean, groupLabel?: string) => void;
+  onOpenUrlInNewTab?: (rawInput: string, incognito: boolean, groupLabel?: string, selectImmediately?: boolean) => void;
   onGoHome: () => void;
   onBack: () => void;
   onForward: () => void;
   onReload: () => void;
-  onNewTab: (incognito: boolean) => void;
+  onNewTab: (incognito: boolean, groupName?: string) => void;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onCloseAllTabs: (incognitoOnly: boolean) => void;
@@ -1070,8 +1073,8 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
       data-testid="navai-browser-shell"
       data-theme={prefs.themeMode}
       data-bar-position={prefs.addressBarAtBottom ? 'bottom' : 'top'}
-      className={`relative flex flex-col w-full h-[760px] max-h-[82vh] rounded-[28px] border overflow-hidden shadow-lg ${
-        isOledDark || activeTab.isIncognito ? 'border-slate-800' : 'border-slate-200'
+      className={`relative flex flex-col w-full h-full sm:rounded-2xl sm:border overflow-hidden sm:shadow-lg ${
+        isOledDark || activeTab.isIncognito ? 'sm:border-slate-800' : 'sm:border-slate-200'
       } ${shellSurface}`}
     >
       {/* Cyan-Sky-Blue Android-style status strip (NEVER black) */}
@@ -1350,17 +1353,43 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
               </article>
             ) : (
               portal && (
-                <article className={`space-y-4 ${activeTab.isDesktopMode ? 'text-[12px]' : 'text-sm'}`}>
-                  {/* Live Glowing Cyan AI Pointer HUD when AI is automating */}
-                  {(mcp.isSimulating || mcp.activeFieldId) && (
-                    <div
-                      data-testid="mobile-ai-pointer-hud"
-                      className="sticky top-2 z-20 ml-auto w-fit px-3 py-1.5 rounded-full bg-[#091524] border border-cyan-400 text-cyan-200 text-[11px] font-semibold shadow-lg flex items-center gap-1.5"
-                    >
-                      <MousePointer2 className="w-3.5 h-3.5 text-[#00D4FF]" />
-                      <span>{mcp.liveActionMessage || 'AI automating page…'}</span>
-                    </div>
-                  )}
+                <article className={`relative space-y-4 ${activeTab.isDesktopMode ? 'text-[12px]' : 'text-sm'}`}>
+                  {/* 16px Glowing Cyan-White Animated AI Arrow Cursor */}
+                  <GlowingArrowCursor
+                    visible={Boolean(mcp.isSimulating || mcp.activeFieldId)}
+                    xPercent={
+                      mcp.activeFieldId === 'applicantName'
+                        ? 58
+                        : mcp.activeFieldId === 'fatherName'
+                          ? 62
+                          : mcp.activeFieldId === 'dob'
+                            ? 50
+                            : mcp.activeFieldId === 'state'
+                              ? 48
+                              : mcp.activeFieldId === 'district'
+                                ? 55
+                                : mcp.activeFieldId === 'block'
+                                  ? 60
+                                  : 52
+                    }
+                    yPercent={
+                      mcp.activeFieldId === 'applicantName'
+                        ? 34
+                        : mcp.activeFieldId === 'fatherName'
+                          ? 42
+                          : mcp.activeFieldId === 'dob'
+                            ? 50
+                            : mcp.activeFieldId === 'state'
+                              ? 58
+                              : mcp.activeFieldId === 'district'
+                                ? 65
+                                : mcp.activeFieldId === 'block'
+                                  ? 72
+                                  : 46
+                    }
+                    clicking={Boolean(mcp.activeFieldId)}
+                    label={mcp.liveActionMessage || 'Operating active control'}
+                  />
 
                   <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/70 dark:border-slate-800">
                     <div className="min-w-0">
@@ -2030,6 +2059,60 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
               ))}
             </div>
 
+            {/* v1.4.0 Keep Screen Awake (Anti-15s-Sleep) Settings */}
+            <div className="p-3 rounded-xl border border-sky-500/35 bg-sky-500/5 space-y-2.5">
+              <div className="flex items-center gap-1.5">
+                <Sun className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#00D4FF]" />
+                <p className="text-xs font-semibold">Keep Screen Awake (Anti-15s-Sleep)</p>
+              </div>
+              <p className="text-[11px] opacity-75 leading-relaxed">
+                Prevents your screen from turning off during live AI sessions (Wake Lock / FLAG_KEEP_SCREEN_ON).
+              </p>
+              {[
+                {
+                  testId: 'mobile-awake-ai-switch',
+                  label: 'Auto-ON during Live AI',
+                  checked: prefs.keepScreenAwakeDuringAi ?? true,
+                  onToggle: () => {
+                    const next = !(prefs.keepScreenAwakeDuringAi ?? true);
+                    onUpdatePrefs({ keepScreenAwakeDuringAi: next });
+                    onNotify(next ? 'Auto Keep Awake during AI enabled' : 'Auto Keep Awake during AI disabled');
+                  },
+                },
+                {
+                  testId: 'mobile-awake-manual-switch',
+                  label: 'Manual Keep Screen Awake',
+                  checked: prefs.keepScreenAwakeManual ?? false,
+                  onToggle: () => {
+                    const next = !(prefs.keepScreenAwakeManual ?? false);
+                    onUpdatePrefs({ keepScreenAwakeManual: next });
+                    onNotify(next ? 'Manual Keep Screen Awake ON' : 'Manual Keep Screen Awake OFF');
+                  },
+                },
+              ].map((item) => (
+                <div key={item.testId} className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium">{item.label}</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    data-testid={item.testId}
+                    aria-checked={item.checked}
+                    aria-label={item.label}
+                    onClick={item.onToggle}
+                    className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                      item.checked ? 'bg-[#0096C7]' : 'bg-slate-400/50'
+                    }`}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                        item.checked ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              ))}
+            </div>
+
             {/* Phase 4D Low-RAM Tab Hibernation Setting */}
             <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
               <div className="flex items-center justify-between">
@@ -2315,6 +2398,85 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
           </div>
         </div>
       )}
+
+      {/* Quetta-Style Bottom Tab Group Strip (appears when active tab belongs to a Tab Group) */}
+      {subScreen === 'browser' &&
+        !activeTab.isIncognito &&
+        activeTab.groupName &&
+        tabsState.tabs.filter((t) => !t.isIncognito && t.groupName === activeTab.groupName).length >= 2 && (
+          <div
+            data-testid="quetta-tab-group-strip"
+            className={`flex items-center gap-1.5 px-2 py-1.5 border-t shrink-0 overflow-x-auto ${barSurface}`}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setTabSwitcherMode('normal');
+                setShowTabSwitcher(true);
+              }}
+              title={`Group: ${activeTab.groupName}`}
+              className="h-7 px-2 rounded-lg bg-[#0096C7]/15 text-[#007799] dark:text-[#00D4FF] text-[10px] font-bold shrink-0 flex items-center gap-1"
+            >
+              <span>{activeTab.groupName}</span>
+              <span className="tabular-nums opacity-80">
+                ({tabsState.tabs.filter((t) => !t.isIncognito && t.groupName === activeTab.groupName).length})
+              </span>
+            </button>
+
+            <div className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto">
+              {tabsState.tabs
+                .filter((t) => !t.isIncognito && t.groupName === activeTab.groupName)
+                .map((gt) => {
+                  const isCurrent = gt.id === activeTab.id;
+                  return (
+                    <div
+                      key={gt.id}
+                      className={`h-7 px-1.5 rounded-lg border flex items-center gap-1 shrink-0 transition-colors ${
+                        isCurrent
+                          ? 'border-[#00A8CC] bg-[#00A8CC]/15 text-[#007799] dark:text-[#00D4FF]'
+                          : 'border-slate-300/60 dark:border-slate-700 bg-transparent opacity-80 hover:opacity-100'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectTab(gt.id);
+                          setOfflineViewing(null);
+                          setSubScreen('browser');
+                        }}
+                        className="flex items-center gap-1 max-w-[100px] text-left"
+                      >
+                        <SiteFavicon url={gt.url} label={gt.title} size={14} roundedClass="rounded-xs" />
+                        <span className="text-[11px] font-semibold truncate">
+                          {isHomeUrl(gt.url) ? 'New Tab' : gt.title}
+                        </span>
+                      </button>
+                      {isCurrent && (
+                        <button
+                          type="button"
+                          onClick={() => onCloseTab(gt.id)}
+                          aria-label={`Close grouped tab ${gt.title}`}
+                          className="w-4 h-4 rounded flex items-center justify-center hover:bg-slate-500/20"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onNewTab(false, activeTab.groupName)}
+              aria-label="New tab in group"
+              title="New tab in this group"
+              className="w-7 h-7 rounded-lg border border-slate-300/70 dark:border-slate-700 flex items-center justify-center hover:bg-slate-500/10 shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
       {/* Bottom Address Bar (Default Quetta-inspired placement) */}
       {subScreen === 'browser' && prefs.addressBarAtBottom && addressBarElement}
@@ -3158,7 +3320,12 @@ export const InteractiveBrowser: React.FC<InteractiveBrowserProps> = ({
                   icon: Plus,
                   act: () =>
                     onOpenUrlInNewTab
-                      ? onOpenUrlInNewTab(contextLink.url, false, 'Group')
+                      ? onOpenUrlInNewTab(
+                          contextLink.url,
+                          false,
+                          activeTab.groupName || extractDisplayHost(activeTab.url) || 'Group',
+                          false
+                        )
                       : triggerNav(contextLink.url),
                 },
                 {

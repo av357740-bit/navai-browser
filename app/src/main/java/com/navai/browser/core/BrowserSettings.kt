@@ -75,7 +75,9 @@ data class BrowserPreferences(
     val autoClearOnExitEnabled: Boolean = false,
     val otaAutoCheckEnabled: Boolean = true,
     val lastOtaCheckMillis: Long = 0L,
-    val maxActiveWebViews: Int = 4
+    val maxActiveWebViews: Int = 4,
+    val keepScreenAwakeDuringAi: Boolean = true,
+    val keepScreenAwakeManual: Boolean = false
 ) {
     /**
      * Effective AI Bridge base URL: uses user's Advanced custom URL if set,
@@ -118,6 +120,8 @@ class BrowserSettings(private val context: Context) {
         val OTA_AUTO_CHECK = booleanPreferencesKey("ota_auto_check_enabled")
         val LAST_OTA_CHECK_MS = longPreferencesKey("last_ota_check_millis")
         val MAX_ACTIVE_WEBVIEWS = intPreferencesKey("max_active_webviews")
+        val KEEP_AWAKE_DURING_AI = booleanPreferencesKey("keep_screen_awake_during_ai")
+        val KEEP_AWAKE_MANUAL = booleanPreferencesKey("keep_screen_awake_manual")
     }
 
     val preferencesFlow: Flow<BrowserPreferences> =
@@ -156,7 +160,9 @@ class BrowserSettings(private val context: Context) {
                 autoClearOnExitEnabled = prefs[Keys.AUTO_CLEAR_ON_EXIT] ?: false,
                 otaAutoCheckEnabled = prefs[Keys.OTA_AUTO_CHECK] ?: true,
                 lastOtaCheckMillis = prefs[Keys.LAST_OTA_CHECK_MS] ?: 0L,
-                maxActiveWebViews = (prefs[Keys.MAX_ACTIVE_WEBVIEWS] ?: 4).coerceIn(3, 6)
+                maxActiveWebViews = (prefs[Keys.MAX_ACTIVE_WEBVIEWS] ?: 4).coerceIn(3, 6),
+                keepScreenAwakeDuringAi = prefs[Keys.KEEP_AWAKE_DURING_AI] ?: true,
+                keepScreenAwakeManual = prefs[Keys.KEEP_AWAKE_MANUAL] ?: false
             )
         }
 
@@ -309,5 +315,13 @@ class BrowserSettings(private val context: Context) {
 
     suspend fun setMaxActiveWebViews(limit: Int) {
         context.browserSettingsDataStore.edit { it[Keys.MAX_ACTIVE_WEBVIEWS] = limit.coerceIn(3, 6) }
+    }
+
+    suspend fun setKeepScreenAwakeDuringAi(enabled: Boolean) {
+        context.browserSettingsDataStore.edit { it[Keys.KEEP_AWAKE_DURING_AI] = enabled }
+    }
+
+    suspend fun setKeepScreenAwakeManual(enabled: Boolean) {
+        context.browserSettingsDataStore.edit { it[Keys.KEEP_AWAKE_MANUAL] = enabled }
     }
 }

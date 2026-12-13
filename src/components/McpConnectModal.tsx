@@ -18,6 +18,7 @@ import {
   SafetyPauseReason,
   evaluateTabMcpAccess,
 } from '../core/mcpGuard';
+import { BlueFlameHud } from './BlueFlameHud';
 
 export interface RtpsFormState {
   applicantName: string;
@@ -347,27 +348,15 @@ export const McpOverlays: React.FC<McpLiveBarProps> = ({
   if (!mcp.connected && !mcp.isSimulating) return null;
 
   return (
-    <div
-      data-testid="mcp-live-overlay"
-      className="mx-2 mb-1.5 px-3 py-2 rounded-2xl bg-[#091524] border border-cyan-500/60 text-slate-100 shadow-lg flex items-center gap-2 shrink-0"
-    >
-      <span className="w-2 h-2 rounded-full bg-cyan-400 shrink-0" />
-      <button
-        type="button"
-        onClick={onOpenModal}
-        className="flex-1 min-w-0 text-left text-[11px] font-medium truncate hover:underline"
-      >
-        {mcp.liveActionMessage || `AI MCP Connected · Code ${mcp.pairingCode}`}
-      </button>
-      <button
-        type="button"
-        onClick={onEmergencyStop}
-        data-testid="mcp-emergency-stop"
-        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold shrink-0"
-      >
-        <Square className="w-2.5 h-2.5 fill-current" />
-        STOP
-      </button>
+    <div data-testid="mcp-live-overlay" className="relative shrink-0 pb-1">
+      <BlueFlameHud
+        visible
+        compact
+        stepText={mcp.liveActionMessage || `AI bridge active (${mcp.pairingCode || 'live'})`}
+        health={mcp.blockedReason ? 'red' : 'green'}
+        onStop={onEmergencyStop}
+        className="!static !px-2 !bottom-auto"
+      />
     </div>
   );
 };

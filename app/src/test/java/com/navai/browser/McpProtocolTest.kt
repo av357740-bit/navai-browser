@@ -12,8 +12,19 @@ import org.junit.Test
 class McpProtocolTest {
 
     @Test
-    fun verifiesUnifiedTenMcpToolsAndLegacyAliases() {
-        assertEquals(10, McpToolNames.ALL_TOOLS.size)
+    fun verifiesUnifiedThirtyTwoMcpToolsAndLegacyAliases() {
+        assertEquals(32, McpToolNames.ALL_TOOLS.size)
+        // Canonical v1.4.0 navai_* tools
+        assertTrue(McpProtocolHelper.isKnownTool("navai_open_url"))
+        assertTrue(McpProtocolHelper.isKnownTool("navai_inspect_screen"))
+        assertTrue(McpProtocolHelper.isKnownTool("navai_click_target"))
+        assertTrue(McpProtocolHelper.isKnownTool("navai_fill_form_steps"))
+        assertTrue(McpProtocolHelper.isKnownTool("navai_select_option"))
+        assertTrue(McpProtocolHelper.isKnownTool("navai_execute_step_plan"))
+        assertTrue(McpProtocolHelper.isKnownTool("navai_get_bridge_health"))
+        assertTrue(McpProtocolHelper.isKnownTool("navai_clear_highlights"))
+
+        // Legacy v1.0–v1.3 browser_* aliases still resolve cleanly
         assertTrue(McpProtocolHelper.isKnownTool("browser_get_screen_state"))
         assertTrue(McpProtocolHelper.isKnownTool("browser_open_url"))
         assertTrue(McpProtocolHelper.isKnownTool("browser_fill_page_batch"))
@@ -25,11 +36,10 @@ class McpProtocolTest {
         assertTrue(McpProtocolHelper.isKnownTool("browser_wait_for_page_load"))
         assertTrue(McpProtocolHelper.isKnownTool("browser_request_human_permission"))
 
-        // Backward-compatible legacy aliases still resolve cleanly
-        assertEquals(McpToolNames.GET_SCREEN_STATE, McpToolNames.resolve("browser_get_active_tab"))
-        assertEquals(McpToolNames.GET_SCREEN_STATE, McpToolNames.resolve("browser_get_form_snapshot"))
-        assertEquals(McpToolNames.FILL_PAGE_BATCH, McpToolNames.resolve("browser_fill_fields"))
-        assertEquals(McpToolNames.REQUEST_HUMAN_PERMISSION, McpToolNames.resolve("browser_wait_for_human_step"))
+        assertEquals(McpToolNames.INSPECT_SCREEN, McpToolNames.resolve("browser_get_active_tab"))
+        assertEquals(McpToolNames.INSPECT_SCREEN, McpToolNames.resolve("browser_get_form_snapshot"))
+        assertEquals(McpToolNames.FILL_FORM_STEPS, McpToolNames.resolve("browser_fill_fields"))
+        assertEquals(McpToolNames.REQUEST_HUMAN_STEP, McpToolNames.resolve("browser_wait_for_human_step"))
 
         assertFalse(McpProtocolHelper.isKnownTool("browser_upload_file_secretly"))
     }

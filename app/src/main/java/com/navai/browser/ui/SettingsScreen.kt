@@ -118,6 +118,8 @@ fun SettingsScreen(
     onAutoClearOnExitChange: (Boolean) -> Unit = {},
     onOtaAutoCheckChange: (Boolean) -> Unit = {},
     onMaxActiveWebViewsChange: (Int) -> Unit = {},
+    onKeepScreenAwakeDuringAiChange: (Boolean) -> Unit = {},
+    onKeepScreenAwakeManualChange: (Boolean) -> Unit = {},
     onSaveCustomBridgeUrl: (String) -> Unit = {},
     isCheckingForUpdate: Boolean = false,
     hibernatedTabsCount: Int = 0,
@@ -260,7 +262,7 @@ fun SettingsScreen(
                             NavSettingsRow(
                                 Icons.Default.AccessibilityNew,
                                 "Accessibility & Performance",
-                                "Text ${prefs.webTextZoomPercent}% · Max ${prefs.maxActiveWebViews} RAM tabs",
+                                "Text ${prefs.webTextZoomPercent}% · Awake ${if (prefs.keepScreenAwakeManual) "ON" else if (prefs.keepScreenAwakeDuringAi) "Auto-AI" else "Off"}",
                                 accentCyan
                             ) { subScreen = SettingsSubScreen.ACCESSIBILITY }
                         }
@@ -403,6 +405,19 @@ fun SettingsScreen(
                             )
                             HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
                             InlineToggleRow("Default Desktop Mode", "Open new tabs with Desktop Chrome layout", prefs.defaultDesktopMode, onDefaultDesktopChange)
+                            HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            InlineToggleRow(
+                                "Keep Screen Awake During Live AI",
+                                "Prevents 15s screen timeout automatically while AI is working",
+                                prefs.keepScreenAwakeDuringAi,
+                                onKeepScreenAwakeDuringAiChange
+                            )
+                            InlineToggleRow(
+                                "Keep Screen Awake Manually (Always On)",
+                                "Keeps display awake even when AI automation is idle",
+                                prefs.keepScreenAwakeManual,
+                                onKeepScreenAwakeManualChange
+                            )
                             HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
                             Text("Active WebViews in RAM (Low-RAM Protection)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                             Text(

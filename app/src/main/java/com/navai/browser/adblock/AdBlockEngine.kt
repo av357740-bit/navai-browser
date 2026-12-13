@@ -83,6 +83,8 @@ class AdBlockEngine {
 
     /**
      * O(1) sub-millisecond check executed on Chromium IO thread in shouldInterceptRequest.
+     * Supports strict third-party host blocking AND first-party ad/YouTube ad-endpoint blocking
+     * while protecting real YouTube video streams and Indian govt portals (.gov.in / .nic.in).
      */
     fun shouldBlockRequest(
         requestUrl: String,
@@ -101,7 +103,10 @@ class AdBlockEngine {
         val reqHost = extractHost(requestUrl) ?: return false
         if (isSafeGovernmentDomain(reqHost)) return false
 
-        // Never block first-party asset from the exact same root host as the page
+        // 1. Strict YouTube & first-party ad-endpoint URL rules (checked BEFORE same-host bypass)
+        if (isStrictAdUrlPattern(requestUrl, reqHost)) return true
+
+        // 2. Never block non-ad first-party assets from the exact same root host as the page
         if (pageHost != null && reqHost == pageHost) return false
 
         return matchesHostOrParent(reqHost, blockedHosts)
@@ -195,6 +200,71 @@ class AdBlockEngine {
         fun isSafeGovernmentDomain(host: String): Boolean {
             val h = host.trim().lowercase().removePrefix("www.")
             return SAFE_GOVT_SUFFIXES.any { suffix -> h == suffix || h.endsWith(".$suffix") }
+        }
+
+        private val STRICT_AD_PATH_SUBSTRINGS = listOf(
+            "/pagead/",
+            "/ptracking",
+            "/api/stats/ads",
+            "/api/stats/atr",
+            "/api/stats/qoe?ad",
+            "/get_midroll_info",
+            "/youtubei/v1/log_event",
+            "/generate_204?ad",
+            "/ad_data_204",
+            "/pcs/activeview",
+            "/doubleclick/",
+            "/googlesyndication/",
+            "/adsense/",
+            "/adservice.",
+            "/prebid",
+            "/popunder",
+            "/adserver/"
+        )
+
+        /**
+         * Strict URL-level ad filter for YouTube & first-party ad endpoints.
+         * Never blocks real YouTube video streams or Indian government portals.
+         */
+        internal fun isStrictAdUrlPattern(requestUrl: String, reqHost: String): Boolean {
+            val lower = requestUrl.lowercase()
+            if (isSafeGovernmentDomain(reqHost)) return false
+
+            val isYouTubeHost =
+                reqHost == "youtube.com" || reqHost.endsWith(".youtube.com") ||
+                    reqHost == "m.youtube.com" || reqHost == "youtu.be" ||
+                    reqHost == "youtube-nocookie.com" || reqHost.endsWith(".youtube-nocookie.com")
+
+            if (isYouTubeHost) {
+                if (lower.contains("/pagead/") ||
+                    lower.contains("/ptracking") ||
+                    lower.contains("/api/stats/ads") ||
+                    lower.contains("/api/stats/atr") ||
+                    lower.contains("/get_midroll_info") ||
+                    lower.contains("/ad_data_204") ||
+                    lower.contains("/pcs/activeview") ||
+                    lower.contains("adformat=") ||
+                    lower.contains("ad_type=") ||
+                    lower.contains("adunit=")
+                ) {
+                    return true
+                }
+            }
+
+            // Block googlevideo.com ad-video chunks ONLY when explicit ad query params are present
+            if (reqHost == "googlevideo.com" || reqHost.endsWith(".googlevideo.com")) {
+                if (lower.contains("&oad=") ||
+                    lower.contains("?oad=") ||
+                    lower.contains("&ctier=l") ||
+                    lower.contains("adformat=") ||
+                    lower.contains("&ad_type=")
+                ) {
+                    return true
+                }
+                return false
+            }
+
+            return STRICT_AD_PATH_SUBSTRINGS.any { token -> lower.contains(token) }
         }
 
         internal fun parseHostLine(rawLine: String): String? {
