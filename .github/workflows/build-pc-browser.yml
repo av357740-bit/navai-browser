@@ -1,20 +1,24 @@
-name: Build NavAI Desktop Browser (Windows & Linux)
+name: Build NavAI Official Windows Setup Installer (.exe)
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
-    tags:
-      - 'v*'
+      - master
     paths:
-      - 'desktop/**'
-      - 'app/src/main/assets/js/navai_dom_bridge.js'
-      - '.github/workflows/build-pc-browser.yml'
+      - "desktop/**"
+      - "app/src/main/assets/js/navai_dom_bridge.js"
+      - ".github/workflows/build-pc-browser.yml"
+  release:
+    types: [published]
+
+permissions:
+  contents: write
 
 jobs:
-  build-windows:
-    name: Windows (.exe Installer & Portable)
+  build-windows-setup:
+    name: Windows x64 Official NSIS Setup (.exe)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -23,52 +27,40 @@ jobs:
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: 'desktop/package.json'
+          node-version: "22"
 
-      - name: Install Desktop dependencies
+      - name: Install desktop dependencies
         working-directory: desktop
         run: npm install --no-audit --no-fund
 
-      - name: Typecheck & Build Windows NSIS / Portable
+      - name: Compile TypeScript & bundle assets
         working-directory: desktop
-        run: |
-          npm run typecheck
-          npm run dist:win
+        run: npm run build
 
-      - name: Upload Windows .exe Artifact
+      - name: Build Official Windows Setup Installer (.exe)
+        working-directory: desktop
+        env:
+          # Optional Authenticode / EV code signing (automatically signs if secrets are configured)
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: npx electron-builder --win nsis --x64 --publish never
+
+      - name: Generate SHA-256 Checksum
+        working-directory: desktop/release
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Filter "NavAI-Browser-Setup-*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "NSIS Setup installer .exe not found!" }
+          $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($exe.Name)" | Out-File -FilePath "SHA256SUMS.txt" -Encoding utf8
+          Get-Content "SHA256SUMS.txt"
+
+      - name: Upload Official Windows Setup Installer Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NavAI-Browser-Windows-v1.3.0
-          path: desktop/release/*.exe
-
-  build-linux:
-    name: Linux (.AppImage)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: 'desktop/package.json'
-
-      - name: Install Desktop dependencies
-        working-directory: desktop
-        run: npm install --no-audit --no-fund
-
-      - name: Typecheck & Build Linux AppImage
-        working-directory: desktop
-        run: |
-          npm run typecheck
-          npm run dist:linux
-
-      - name: Upload Linux AppImage Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: NavAI-Browser-Linux-v1.3.0
-          path: desktop/release/*.AppImage
+          name: NavAI-Browser-Windows-Setup-x64
+          path: |
+            desktop/release/NavAI-Browser-Setup-*.exe
+            desktop/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
