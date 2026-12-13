@@ -1965,11 +1965,14 @@ app.whenReady().then(() => {
 
   ipcMain.handle('navai:download-master-prompt', async () => {
     const content = loadMasterPromptMarkdown();
-    const res = await dialog.showSaveDialog(mainWindow || undefined, {
+    const saveOptions = {
       title: 'Save NavAI Browser Master Prompt & 371-Task Checklist',
       defaultPath: path.join(app.getPath('downloads'), 'NavAI_Browser_Master_Prompt_and_Checklist.md'),
       filters: [{ name: 'Markdown Document', extensions: ['md'] }]
-    });
+    };
+    const res = mainWindow
+      ? await dialog.showSaveDialog(mainWindow, saveOptions)
+      : await dialog.showSaveDialog(saveOptions);
     if (res.canceled || !res.filePath) return { ok: false, canceled: true };
     fs.writeFileSync(res.filePath, content, 'utf8');
     return { ok: true, filePath: res.filePath };
